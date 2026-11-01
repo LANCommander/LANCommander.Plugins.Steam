@@ -62,8 +62,9 @@ defaults to `LANCommander.Server\Data` in a LANCommander checkout beside this re
 where a server run from the IDE keeps its data. Restart the server; its log shows
 `Loaded plugin 'Steam' (lancommander.steam)`.
 
-The plugin keeps its own state under `<data dir>\PluginData\Steam\`, outside the drop-in folder, so
-redeploying does not lose it:
+The plugin keeps its own state in `<data dir>\Plugins\LANCommander.Plugins.Steam\Data\`. Deploying
+only copies the plugin's files over, and the server keeps `Data` when it installs an update, so
+neither loses it:
 
 | File | Holds |
 | --- | --- |
