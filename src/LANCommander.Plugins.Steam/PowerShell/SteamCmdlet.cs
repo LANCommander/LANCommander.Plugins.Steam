@@ -19,6 +19,10 @@ public abstract class SteamCmdlet : AsyncCmdlet
         => _steamCmd ??= SteamScriptServices.Get<SteamCmdServiceFactory>()
             .Create(_hostUI is null ? null : new PowerShellHostLogger<SteamCmdService>(_hostUI));
 
+    /// <summary>A logger that writes to the script's host, or null outside one.</summary>
+    protected Microsoft.Extensions.Logging.ILogger? HostLogger<T>()
+        => _hostUI is null ? null : new PowerShellHostLogger<T>(_hostUI);
+
     protected static ISteamWebApiService SteamWebApi => SteamScriptServices.Get<ISteamWebApiService>();
 
     protected override void BeginProcessing()

@@ -1,0 +1,47 @@
+@* The Steam library in the server's import dialog. Games picked here are queued on the plugin's
+   import worker rather than downloaded in the dialog, since a download can outlast it: closing
+   the dialog would otherwise cancel it. *@
+@inject SteamImportJobService Jobs
+@inject SteamSettingsStore Settings
+
+<SteamLibraryBrowser @bind-Selected="_selected" PageSize="25" Compact SettingsKey="plugin-steam-import-dialog">
+    <Footer>
+        <Tooltip Title="Create a package script for automatic updates">
+            <Checkbox @bind-Value="_includePackageScript">Create package script</Checkbox>
+        </Tooltip>
+        <Button Primary Icon="IconType.DownloadSimple" OnClick="ImportAsync" Disabled="_selected.Count == 0" Loading="_importing">
+            @(_selected.Count switch
+            {
+                0 => "Import",
+                1 => "Import 1 game",
+                var count => $"Import {count.ToString("N0", CultureInfo.CurrentCulture)} games",
+            })
+        </Button>
+    </Footer>
+</SteamLibraryBrowser>
+
+@code {
+    [Parameter, EditorRequired] public ImportSourceContext Context { get; set; } = default!;
+
+    IList<SteamOwnedGame> _selected = new List<SteamOwnedGame>();
+    bool _includePackageScript;
+    bool _importing;
+
+    protected override void OnInitialized() => _includePackageScript = Settings.Current.IncludePackageScript;
+
+    async Task ImportAsync()
+    {
+        _importing = true;
+
+        try
+        {
+            var (queued, skipped) = Jobs.EnqueueAll(_selected, Context.StorageLocationId, _includePackageScript);
+
+            await Context.CompleteAsync(SteamImportPanelMessages.Describe(_selected.Count == 1 ? _selected[0].Name : null, queued, skipped));
+        }
+        finally
+        {
+            _importing = false;
+        }
+    }
+}

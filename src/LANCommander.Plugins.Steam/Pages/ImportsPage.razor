@@ -1,0 +1,121 @@
+@page "/Plugins/Steam/Imports"
+@implements IDisposable
+@inject SteamImportJobService Jobs
+
+<PageHeader Title="Steam" Subtitle="Imports">
+    <Extra>
+        <Button Icon="IconType.Trash" OnClick="() => Jobs.ClearFinished()" Disabled="!_jobs.Any(job => job.Stage.IsFinished())">Clear finished</Button>
+    </Extra>
+</PageHeader>
+
+<PageContent>
+    <SteamSectionNav Current="@SteamRoutes.Imports" />
+
+    <Table TItem="SteamImportJobSnapshot" Items="_jobs" Key="job => job.Id" NoPaging EmptyText="Nothing has been imported yet" SettingsKey="plugin-steam-imports">
+        <Columns>
+            <TemplateColumn TItem="SteamImportJobSnapshot" Title="Game">
+                <Flex Vertical Gap="Gap.None">
+                    <Typography Strong>@context.Title</Typography>
+                    <Typography Secondary Small>
+                        @(context.BuildId is { Length: > 0 } build ? $"Build {build} · " : "")@context.Username@(context.IncludePackageScript ? " · package script" : "") · queued <LocalTime Value="context.CreatedOn.UtcDateTime" />
+                    </Typography>
+                </Flex>
+            </TemplateColumn>
+            <TemplateColumn TItem="SteamImportJobSnapshot" Title="Status" Width="130px">
+                <Tag Small Success="@(context.Stage == SteamImportStage.Completed)" Danger="@(context.Stage == SteamImportStage.Failed)" Info="@(context.Stage.IsActive() && context.Stage != SteamImportStage.Queued)">
+                    @SteamFormat.StageLabel(context.Stage)
+                </Tag>
+            </TemplateColumn>
+            <TemplateColumn TItem="SteamImportJobSnapshot" Title="Progress" Width="40%">
+                @if (context.Stage.IsActive() && context.Stage != SteamImportStage.Queued)
+                {
+                    <Flex Vertical Gap="Gap.None">
+                        <Progress Value="@((context.Progress ?? 0) * 100)" Indeterminate="context.Progress is null" NoValue />
+                        <Typography Secondary Small>@Detail(context)</Typography>
+                    </Flex>
+                }
+                else if (context.Stage == SteamImportStage.Failed)
+                {
+                    <Typography Danger Small>@context.Error</Typography>
+                }
+                else if (context.Stage == SteamImportStage.Completed && context.CompletedOn is { } completed && context.StartedOn is { } started)
+                {
+                    <Typography Secondary Small>Finished in @SteamFormat.Duration(completed - started)</Typography>
+                }
+
+                @if (context.Warnings.Count > 0)
+                {
+                    <details style="margin-top: 4px">
+                        <summary><Typography Warning Small>@(context.Warnings.Count == 1 ? "1 warning" : $"{context.Warnings.Count} warnings")</Typography></summary>
+                        <ul style="margin: 4px 0 0 16px; padding: 0">
+                            @foreach (var warning in context.Warnings)
+                            {
+                                <li><Typography Small>@warning</Typography></li>
+                            }
+                        </ul>
+                    </details>
+                }
+            </TemplateColumn>
+            <ActionsColumn TItem="SteamImportJobSnapshot" Width="160px">
+                @if (context.Stage == SteamImportStage.Completed && context.GameId is { } gameId)
+                {
+                    <Button Text Small Href="@($"/Games/{gameId}")">Open game</Button>
+                }
+                @if (context.Stage.IsActive())
+                {
+                    <Button Text Small Danger Icon="IconType.X" title="Cancel" OnClick="() => Jobs.Cancel(context.Id)" />
+                }
+                @if (context.Stage is SteamImportStage.Failed or SteamImportStage.Cancelled)
+                {
+                    <Button Text Small Icon="IconType.ArrowClockwise" OnClick="() => Jobs.Retry(context.Id)">Retry</Button>
+                }
+                @if (context.Stage.IsFinished())
+                {
+                    <Button Text Small Icon="IconType.Trash" title="Remove" OnClick="() => Jobs.Remove(context.Id)" />
+                }
+            </ActionsColumn>
+        </Columns>
+    </Table>
+</PageContent>
+
+@code {
+    IReadOnlyList<SteamImportJobSnapshot> _jobs = [];
+
+    protected override void OnInitialized()
+    {
+        _jobs = Jobs.Jobs;
+
+        Jobs.Changed += OnJobsChanged;
+    }
+
+    static string Detail(SteamImportJobSnapshot job)
+    {
+        var parts = new List<string>();
+
+        if (!string.IsNullOrEmpty(job.Message))
+            parts.Add(job.Message);
+
+        if (job.Stage == SteamImportStage.Downloading && job.BytesTotal > 0)
+        {
+            parts.Add($"{SteamFormat.Bytes(job.BytesCompleted)} of {SteamFormat.Bytes(job.BytesTotal)}");
+
+            if (job.BytesPerSecond is > 0 and var speed)
+            {
+                parts.Add($"{SteamFormat.Bytes(speed)}/s");
+                parts.Add($"{SteamFormat.Duration(TimeSpan.FromSeconds((job.BytesTotal - job.BytesCompleted) / speed))} left");
+            }
+        }
+
+        return string.Join(" · ", parts);
+    }
+
+    void OnJobsChanged()
+        => InvokeAsync(() =>
+        {
+            _jobs = Jobs.Jobs;
+
+            StateHasChanged();
+        });
+
+    public void Dispose() => Jobs.Changed -= OnJobsChanged;
+}

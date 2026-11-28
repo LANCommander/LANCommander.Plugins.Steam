@@ -14,13 +14,21 @@ namespace LANCommander.Plugins.Steam;
 /// a cmdlet) creates its own. That way a changed path is picked up by the next one, and a script's
 /// SteamCMD output goes to the script rather than to the server log.
 /// </remarks>
-public sealed class SteamCmdServiceFactory(SteamSettingsStore settings, ISteamCmdProfileStore profiles, ILoggerFactory? loggers = null)
+public sealed class SteamCmdServiceFactory(
+    SteamCmdLocator locator,
+    SteamSettingsStore settings,
+    ISteamCmdProfileStore profiles,
+    ILoggerFactory? loggers = null)
 {
+    /// <summary>
+    /// A service using the SteamCMD the plugin finds. A saved path with nothing there is passed on as
+    /// it is, so the error names it.
+    /// </summary>
     public ISteamCmdService Create(ILogger<SteamCmdService>? logger = null)
         => new SteamCmdService(
             new SteamCmdOptions
             {
-                ExecutablePath = settings.Current.SteamCmdPath,
+                ExecutablePath = locator.Find() ?? settings.Current.SteamCmdPath,
                 AutoDetectPath = true,
             },
             profiles,

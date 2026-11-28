@@ -16,4 +16,8 @@
     <PackageReference Include="HtmlAgilityPack" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="LANCommander.Plugins.Steam.Tests" />
+  </ItemGroup>
+
 </Project>

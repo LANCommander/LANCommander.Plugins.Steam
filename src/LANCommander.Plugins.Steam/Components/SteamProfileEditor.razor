@@ -1,43 +1,43 @@
+@* One Steam account: whether SteamCMD is signed in as it, signing in, and where its content goes. *@
 @inject SteamCmdServiceFactory SteamCmd
 @inject NotificationService Notifications
 
-<Spin Loading="_connectionStatus == SteamCmdConnectionStatus.Unknown">
-    @if (_connectionStatus == SteamCmdConnectionStatus.NotInstalled)
-    {
-        <Alert Warning Title="SteamCMD could not be found">
-            Set its path above, or install it, before signing in.
-        </Alert>
-    }
-
+<Spin Loading="_connectionStatus == SteamCmdConnectionStatus.Unknown" Tip="Checking the sign-in with SteamCMD">
     @if (_connectionStatus is SteamCmdConnectionStatus.Unauthenticated or SteamCmdConnectionStatus.NotInstalled)
     {
-        <Form Model="this" OnSubmit="AuthenticateAsync" Disabled="_processingLogin">
+        @if (_connectionStatus == SteamCmdConnectionStatus.NotInstalled)
+        {
+            <Alert Warning Style="margin-bottom: 12px">Install SteamCMD above before signing in.</Alert>
+        }
+        else if (!String.IsNullOrWhiteSpace(Username) && _signedInBefore)
+        {
+            <Alert Warning Style="margin-bottom: 12px">SteamCMD is no longer signed in as @Username. Sign in again to import its games.</Alert>
+        }
+
+        <Form Model="this" OnSubmit="AuthenticateAsync" Disabled="_processingLogin || _connectionStatus == SteamCmdConnectionStatus.NotInstalled">
             <Flex Gap="Gap.Medium" Align="Align.End">
                 <FormItem Label="Username" Style="flex-grow: 1">
-                    <TextInput Value="@Username" ValueChanged="UsernameChanged" />
+                    <TextInput Value="@Username" ValueChanged="UsernameChanged" Disabled="_signedInBefore" />
                 </FormItem>
                 <FormItem Label="Password" Style="flex-grow: 1">
                     <PasswordInput @bind-Value="_password" />
                 </FormItem>
                 <FormItem>
-                    <Button Primary Submit Loading="_processingLogin">Login</Button>
+                    <Button Primary Submit Loading="_processingLogin" Icon="IconType.SignIn">Sign in</Button>
                 </FormItem>
             </Flex>
         </Form>
+
+        <Typography Secondary Small>SteamCMD keeps the sign-in, so this is only needed once. Steam asks the Steam mobile app to confirm it.</Typography>
     }
-
-    <Form Model="this">
-        @if (_connectionStatus == SteamCmdConnectionStatus.Authenticated)
-        {
-            <FormItem Label="Username">
-                <TextInput Value="@Username" Disabled />
+    else if (_connectionStatus == SteamCmdConnectionStatus.Authenticated)
+    {
+        <Form Model="this">
+            <FormItem Label="Install directory" Help="Where SteamCMD cmdlets install this account's content when a script gives no directory. Imports use the work directory in the settings.">
+                <TextInput Value="@InstallDirectory" ValueChanged="InstallDirectoryChanged" Placeholder="None" />
             </FormItem>
-        }
-
-        <FormItem Label="Install Directory" Help="Where content for this account is installed by default.">
-            <TextInput Value="@InstallDirectory" ValueChanged="InstallDirectoryChanged" />
-        </FormItem>
-    </Form>
+        </Form>
+    }
 </Spin>
 
 @code {
@@ -46,20 +46,30 @@
     [Parameter] public string? InstallDirectory { get; set; }
     [Parameter] public EventCallback<string?> InstallDirectoryChanged { get; set; }
 
-    /// <summary>The SteamCMD path on the page, which may not be saved yet.</summary>
-    [Parameter] public string? SteamCmdPath { get; set; }
+    /// <summary>Raised with the username once SteamCMD is signed in as the account and it is saved.</summary>
+    [Parameter] public EventCallback<string> SignedIn { get; set; }
+
+    /// <summary>Raised with whether SteamCMD is signed in, once it is known.</summary>
+    [Parameter] public EventCallback<bool> StatusChanged { get; set; }
 
     SteamCmdConnectionStatus _connectionStatus = SteamCmdConnectionStatus.Unknown;
 
     bool _processingLogin;
+    bool _signedInBefore;
     string? _password = String.Empty;
 
     protected override async Task OnInitializedAsync()
     {
+        _signedInBefore = !String.IsNullOrWhiteSpace(Username);
+
         try
         {
-            if (!String.IsNullOrWhiteSpace(Username))
-                _connectionStatus = await CreateSteamCmd().GetConnectionStatusAsync(Username);
+            var steamCmd = SteamCmd.Create();
+
+            if (String.IsNullOrWhiteSpace(steamCmd.ExecutablePath))
+                _connectionStatus = SteamCmdConnectionStatus.NotInstalled;
+            else if (_signedInBefore)
+                _connectionStatus = await steamCmd.GetConnectionStatusAsync(Username!);
             else
                 _connectionStatus = SteamCmdConnectionStatus.Unauthenticated;
         }
@@ -67,8 +77,10 @@
         {
             _connectionStatus = SteamCmdConnectionStatus.Unauthenticated;
 
-            Notifications.Error(ex, "The Steam connection could not be checked");
+            Notifications.Error(ex, "The Steam sign-in could not be checked");
         }
+
+        await StatusChanged.InvokeAsync(_connectionStatus == SteamCmdConnectionStatus.Authenticated);
     }
 
     async Task AuthenticateAsync()
@@ -82,19 +94,20 @@
 
         _processingLogin = true;
 
-        var progress = Notifications.ShowPersistent(NotificationLevel.Info, "Logging into Steam...", "Check the Steam mobile app to confirm this login");
+        var progress = Notifications.ShowPersistent(NotificationLevel.Info, "Signing in to Steam...", "Check the Steam mobile app to confirm this sign-in");
 
         try
         {
-            var steamCmd = CreateSteamCmd();
+            var steamCmd = SteamCmd.Create();
             var status = await steamCmd.LoginToSteamAsync(Username, _password);
 
             progress.Close();
 
             if (status == SteamCmdStatus.Success)
             {
-                _connectionStatus = await steamCmd.GetConnectionStatusAsync(Username);
+                _connectionStatus = SteamCmdConnectionStatus.Authenticated;
                 _password = String.Empty;
+                _signedInBefore = true;
 
                 // Signing in is what makes a profile worth keeping
                 await steamCmd.SaveProfileAsync(new SteamCmdProfile
@@ -103,17 +116,19 @@
                     InstallDirectory = InstallDirectory ?? String.Empty,
                 });
 
-                Notifications.Success("Successfully authenticated to Steam!");
+                Notifications.Success($"Signed in to Steam as {Username}");
+
+                await StatusChanged.InvokeAsync(true);
+                await SignedIn.InvokeAsync(Username);
             }
             else
             {
                 Notifications.Error(status switch
                 {
                     SteamCmdStatus.InvalidUsername or SteamCmdStatus.InvalidPassword => "Invalid username or password",
-                    SteamCmdStatus.ExecutableNotFound => "SteamCMD executable not found",
-                    SteamCmdStatus.PathNotConfigured => "SteamCMD path not configured",
-                    SteamCmdStatus.Error => "SteamCMD returned an error, check logs for info.",
-                    _ => "An unknown error occurred, check logs for more info",
+                    SteamCmdStatus.ExecutableNotFound or SteamCmdStatus.PathNotConfigured => "SteamCMD could not be found",
+                    SteamCmdStatus.Error => "SteamCMD could not sign in; check the server log for its output.",
+                    _ => "An unknown error occurred; check the server log for more",
                 });
             }
         }
@@ -121,21 +136,11 @@
         {
             progress.Close();
 
-            Notifications.Error(ex, "Could not log into Steam");
+            Notifications.Error(ex, "Could not sign in to Steam");
         }
         finally
         {
             _processingLogin = false;
         }
-    }
-
-    ISteamCmdService CreateSteamCmd()
-    {
-        var steamCmd = SteamCmd.Create();
-
-        if (!String.IsNullOrWhiteSpace(SteamCmdPath))
-            steamCmd.ExecutablePath = SteamCmdPath;
-
-        return steamCmd;
     }
 }

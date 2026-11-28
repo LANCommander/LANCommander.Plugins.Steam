@@ -36,23 +36,35 @@ public class PluginLoadingTests : IDisposable
         var services = new ServiceCollection();
         var loader = new PluginLoaderService();
 
-        loader.DiscoverAndConfigure(services, PluginHost.Server, Deploy(), "2.2.0", NullLogger.Instance);
+        loader.DiscoverAndConfigure(services, PluginHost.Server, Deploy(), "2.2.1", NullLogger.Instance);
 
         var manifest = Assert.Single(loader.LoadedPlugins);
 
         Assert.Equal(SteamPlugin.PluginId, manifest.Id);
 
-        // The extensions are the host's interface types, so the server can find them.
-        var navigation = Assert.IsAssignableFrom<IServerNavigationExtension>(
-            services.Single(service => service.ServiceType == typeof(IServerNavigationExtension)).ImplementationType is { } type
-                ? Activator.CreateInstance(type, nonPublic: true)
-                : null);
+        // The extensions are the host's interface types, so the server can find them. One entry,
+        // called Steam; the plugin's pages link to each other.
+        var navigation = Assert.IsAssignableFrom<IServerNavigationExtension>(Activator.CreateInstance(
+            Assert.Single(services, service => service.ServiceType == typeof(IServerNavigationExtension)).ImplementationType!,
+            nonPublic: true));
 
-        Assert.Equal(SteamRoutes.SteamCmd, navigation.Href);
-        Assert.Equal(ServerNavigationSection.Integrations, navigation.Section);
+        Assert.Equal("Steam", navigation.Label);
+        Assert.Equal(SteamRoutes.Library, navigation.Href);
+        Assert.Null(navigation.Section);
+
+        // Imports run in the background
+        Assert.Contains(services, service => service.ImplementationType?.Name == "SteamImportWorker");
 
         Assert.Single(services, service => service.ServiceType == typeof(IPluginPowerShellExtension));
         Assert.Single(services, service => service.ServiceType == typeof(IMediaGrabberExtension));
+
+        var source = Assert.IsAssignableFrom<IImportSourceExtension>(Activator.CreateInstance(
+            Assert.Single(services, service => service.ServiceType == typeof(IImportSourceExtension)).ImplementationType!));
+
+        Assert.Equal("Steam", source.Name);
+        Assert.Equal([LANCommander.SDK.Enums.ManifestType.Game], source.SupportedTypes);
+        // The server only offers a component that takes the context as its Context parameter
+        Assert.Equal(typeof(ImportSourceContext), source.Component.GetProperty("Context")!.PropertyType);
 
         var routes = (IServerRouteAssemblyExtension)services
             .Single(service => service.ServiceType == typeof(IServerRouteAssemblyExtension)).ImplementationInstance!;
@@ -75,9 +87,11 @@ public class PluginLoadingTests : IDisposable
 
     [Theory]
     [InlineData("2.1.16", false)]
-    [InlineData("2.2.0-alpha", true)]
-    [InlineData("2.2.0", true)]
-    public void TheServerSkipsThePluginOnHostsThatStillHaveSteam(string hostVersion, bool loads)
+    // 2.2.0 has no import sources, which the plugin's types refer to
+    [InlineData("2.2.0", false)]
+    [InlineData("2.2.1", true)]
+    [InlineData("2.3.0", true)]
+    public void TheServerSkipsThePluginOnHostsItCannotRunOn(string hostVersion, bool loads)
     {
         var loader = new PluginLoaderService();
 
@@ -92,6 +106,7 @@ public class PluginLoadingTests : IDisposable
         var services = new ServiceCollection();
 
         services.AddLogging();
+        FakeHost.AddProviders(services);
 
         SteamPlugin.AddSteamServices(services, _ => _directory.PluginPaths);
 

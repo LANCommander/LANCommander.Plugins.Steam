@@ -1,0 +1,232 @@
+@* The games the signed-in Steam accounts own, to pick some to import. Used by the library page and
+   the server's import dialog, which each put their own controls in the footer. *@
+@implements IDisposable
+@inject SteamLibraryService Library
+@inject SteamImportJobService Jobs
+@inject SteamImportMapStore Imported
+@inject SteamCmdLocator SteamCmd
+@inject NotificationService Notifications
+
+@if (!_initialized)
+{
+    <Spin Loading />
+}
+else if (!_hasSteamCmd)
+{
+    <Empty Title="SteamCMD isn't installed" Description="SteamCMD downloads the games and reads what each account owns. Install it on the Accounts tab." Icon="IconType.DownloadSimple">
+        <Button Primary Href="@SteamRoutes.Accounts" Icon="IconType.UserCircle">Set up Steam</Button>
+    </Empty>
+}
+else if (_accounts.Count == 0)
+{
+    <Empty Title="No Steam accounts" Description="Sign in to a Steam account on the Accounts tab to see the games it owns." Icon="IconType.UserCircle">
+        <Button Primary Href="@SteamRoutes.Accounts" Icon="IconType.SignIn">Add an account</Button>
+    </Empty>
+}
+else
+{
+    <Flex Vertical Gap="Gap.Medium">
+        @foreach (var status in _status.Where(status => status.Error is not null))
+        {
+            <Alert Warning>@status.Error</Alert>
+        }
+
+        @if (_status.Where(status => status.Reading).ToList() is { Count: > 0 } reading)
+        {
+            var done = reading.Sum(status => status.Done);
+            var total = reading.Sum(status => status.Total);
+
+            <Flex Vertical Gap="Gap.Small">
+                <Typography Secondary Small>
+                    @(total > 0
+                        ? $"Reading {string.Join(", ", reading.Select(status => status.Username))}'s library from Steam: {done:N0} of {total:N0} apps"
+                        : $"Reading {string.Join(", ", reading.Select(status => status.Username))}'s licenses from Steam")
+                </Typography>
+                <Progress Small Value="@(total > 0 ? done * 100.0 / total : 0)" Indeterminate="total == 0" NoValue />
+            </Flex>
+        }
+
+        <Table TItem="SteamOwnedGame"
+               Items="_games"
+               Key="game => game.AppId"
+               Selectable
+               Values="Selected"
+               ValuesChanged="SelectionChangedAsync"
+               RowSelectable="CanImport"
+               Searchable
+               SearchText="game => game.Name"
+               SearchPlaceholder="Search games"
+               ShowTotal
+               Small="Compact"
+               PageSize="PageSize"
+               EmptyText="@(_status.Any(status => status.Reading) ? "Reading the library from Steam" : "No games found")"
+               SettingsKey="@SettingsKey">
+            <RightToolbar>
+                @if (_accounts.Count > 1)
+                {
+                    <Select TValue="string" Items="_accountItems" Value="@(_account ?? "")" ValueChanged="AccountChangedAsync" aria-label="Account" Style="width: 180px" />
+                }
+            </RightToolbar>
+            <Columns>
+                <TemplateColumn TItem="SteamOwnedGame" Title="Cover" Width="@(Compact ? "82px" : "110px")" HideTitle>
+                    <Image Src="@context.HeaderUrl" Alt="@context.Name" Width="@(Compact ? 70 : 98)" Height="@(Compact ? 33 : 46)" Cover Rounded />
+                </TemplateColumn>
+                <BoundColumn TItem="SteamOwnedGame" TProp="string" Property="game => game.Name" Title="Title" Sortable DefaultSort="ColumnSort.Ascending">
+                    <Flex Vertical Gap="Gap.None">
+                        <Typography Strong>@context.Name</Typography>
+                        @if (_account is null && _accounts.Count > 1)
+                        {
+                            <Typography Secondary Small>@context.Username</Typography>
+                        }
+                    </Flex>
+                </BoundColumn>
+                <BoundColumn TItem="SteamOwnedGame" TProp="long?" Property="game => game.Size" Title="Size" Sortable AlignEnd Width="110px">
+                    @if (context.Size is { } size)
+                    {
+                        <Typography Secondary>@SteamFormat.Bytes(size)</Typography>
+                    }
+                </BoundColumn>
+                <TemplateColumn TItem="SteamOwnedGame" Title="Status" Width="170px">
+                    @if (ActiveJob(context.AppId) is { } job)
+                    {
+                        <Tag Info Small Icon="IconType.CloudArrowDown">@SteamFormat.StageLabel(job.Stage)</Tag>
+                    }
+                    else if (_imported.GetValueOrDefault(context.AppId.ToString(CultureInfo.InvariantCulture)) is { } record)
+                    {
+                        <a href="@($"/Games/{record.GameId}")"><Tag Success Small>Imported build @record.Version</Tag></a>
+                    }
+                </TemplateColumn>
+            </Columns>
+        </Table>
+
+        @if (Footer is not null)
+        {
+            <Flex Align="Align.Center" Justify="Justify.SpaceBetween" Gap="Gap.Medium" Wrap>
+                @Footer
+            </Flex>
+        }
+    </Flex>
+}
+
+@code {
+    /// <summary>The games picked.</summary>
+    [Parameter] public IList<SteamOwnedGame> Selected { get; set; } = new List<SteamOwnedGame>();
+    [Parameter] public EventCallback<IList<SteamOwnedGame>> SelectedChanged { get; set; }
+
+    /// <summary>Controls shown in a row below the table, such as the import button, spread across it.</summary>
+    [Parameter] public RenderFragment? Footer { get; set; }
+
+    [Parameter] public int PageSize { get; set; } = 50;
+
+    /// <summary>Smaller rows, for a dialog.</summary>
+    [Parameter] public bool Compact { get; set; }
+
+    /// <summary>Where the table keeps its column settings.</summary>
+    [Parameter] public string SettingsKey { get; set; } = "plugin-steam-library";
+
+    /// <summary>Raised when whether there is a library to read changes, e.g. for a refresh button.</summary>
+    [Parameter] public EventCallback<bool> ReadyChanged { get; set; }
+
+    IReadOnlyList<string> _accounts = [];
+    IReadOnlyList<SteamOwnedGame> _games = [];
+    IReadOnlyList<SteamLibraryStatus> _status = [];
+    IReadOnlyDictionary<string, SteamImportRecord> _imported = new Dictionary<string, SteamImportRecord>();
+    IReadOnlyList<SteamImportJobSnapshot> _jobs = [];
+    List<SelectItem<string>> _accountItems = [];
+
+    string? _account;
+    bool _hasSteamCmd;
+    bool _initialized;
+
+    /// <summary>Whether there is SteamCMD and an account to read a library with.</summary>
+    public bool Ready => _hasSteamCmd && _accounts.Count > 0;
+
+    /// <summary>Whether a library is being read.</summary>
+    public bool Loading => _status.Any(status => status.Reading);
+
+    protected override async Task OnInitializedAsync()
+    {
+        Jobs.Changed += OnStateChanged;
+        Imported.Changed += OnStateChanged;
+        Library.Changed += OnLibraryChanged;
+
+        _hasSteamCmd = SteamCmd.Find() is not null;
+        _accounts = await Library.AccountsAsync();
+        // A null value in a select is "nothing chosen", so all accounts goes by an empty name
+        _accountItems = [new SelectItem<string>("", "All accounts"), .. _accounts.Select(account => new SelectItem<string>(account, account))];
+        _imported = Imported.GetAll();
+        _jobs = Jobs.Jobs;
+
+        await LoadAsync();
+
+        _initialized = true;
+
+        await ReadyChanged.InvokeAsync(Ready);
+
+        // Shows what was read last at once, and reads again in the background if that was a while ago
+        if (Ready)
+            await Library.ReadAsync(null, force: false);
+    }
+
+    /// <summary>Reads the libraries from Steam again.</summary>
+    public async Task RefreshAsync()
+    {
+        try
+        {
+            await Library.ReadAsync(_account, force: true);
+        }
+        catch (Exception exception)
+        {
+            Notifications.Error(exception, "Could not read the Steam library");
+        }
+    }
+
+    async Task AccountChangedAsync(string? account)
+    {
+        _account = string.IsNullOrEmpty(account) ? null : account;
+
+        await SelectionChangedAsync(new List<SteamOwnedGame>());
+        await LoadAsync();
+    }
+
+    async Task SelectionChangedAsync(IEnumerable<SteamOwnedGame> selected)
+    {
+        Selected = selected.ToList();
+
+        await SelectedChanged.InvokeAsync(Selected);
+    }
+
+    async Task LoadAsync()
+    {
+        _games = await Library.GetGamesAsync(_account);
+        _status = await Library.GetStatusAsync(_account);
+    }
+
+    bool CanImport(SteamOwnedGame game) => ActiveJob(game.AppId) is null;
+
+    SteamImportJobSnapshot? ActiveJob(uint appId)
+        => _jobs.FirstOrDefault(job => job.AppId == appId && job.Stage.IsActive());
+
+    void OnStateChanged()
+        => InvokeAsync(() =>
+        {
+            _jobs = Jobs.Jobs;
+            _imported = Imported.GetAll();
+
+            StateHasChanged();
+        });
+
+    void OnLibraryChanged()
+        => InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+
+    public void Dispose()
+    {
+        Jobs.Changed -= OnStateChanged;
+        Imported.Changed -= OnStateChanged;
+        Library.Changed -= OnLibraryChanged;
+    }
+}

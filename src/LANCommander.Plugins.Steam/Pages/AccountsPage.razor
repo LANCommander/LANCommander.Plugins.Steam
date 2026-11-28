@@ -1,0 +1,320 @@
+@page "/Plugins/Steam/Accounts"
+@implements IDisposable
+@inject SteamSettingsStore Store
+@inject SteamCmdLocator Locator
+@inject SteamCmdServiceFactory SteamCmd
+@inject SteamLibraryService Library
+@inject NotificationService Notifications
+
+<PageHeader Title="Steam" Subtitle="Accounts" />
+
+<PageContent Loading="_profiles == null">
+    <SteamSectionNav Current="@SteamRoutes.Accounts" />
+
+    <Flex Vertical Gap="Gap.Large">
+        <Card Title="SteamCMD" Subtitle="Downloads games and reads what each account owns">
+            @if (_installing)
+            {
+                <Flex Align="Align.Center" Gap="Gap.Medium">
+                    <Spin Loading />
+                    <Typography>@_installStatus</Typography>
+                </Flex>
+            }
+            else if (_path is null)
+            {
+                <Alert Warning Title="SteamCMD isn't installed" Style="margin-bottom: 12px">
+                    @if (SteamCmdLocator.CanInstall)
+                    {
+                        <text>Install it automatically, or specify an existing install's path.</text>
+                    }
+                    else
+                    {
+                        <text>Automatic install is not available. Install it manually and enter the executable's path here.</text>
+                    }
+                </Alert>
+
+                @if (SteamCmdLocator.CanInstall)
+                {
+                    <Button Primary Icon="IconType.DownloadSimple" OnClick="InstallAsync" Style="margin-bottom: 12px">Install SteamCMD</Button>
+                }
+            }
+            else if (!_editingPath)
+            {
+                <Flex Align="Align.Center" Justify="Justify.SpaceBetween" Gap="Gap.Medium">
+                    <Typography Code>@_path</Typography>
+                    <Button Text Small Icon="IconType.PencilSimple" OnClick="() => _editingPath = true">Change</Button>
+                </Flex>
+            }
+
+            @if (!_installing && (_path is null || _editingPath))
+            {
+                <Form Model="this" OnSubmit="SavePath">
+                    <FormItem Label="SteamCMD path" Help="Leave empty to look for SteamCMD automatically.">
+                        <InputGroup Block>
+                            <TextInput @bind-Value="_pathInput" Placeholder="steamcmd" Style="flex: 1" />
+                            <Button Submit>Save</Button>
+                        </InputGroup>
+                    </FormItem>
+                </Form>
+            }
+        </Card>
+
+        @foreach (var account in _remembered)
+        {
+            <Alert Info Title="@($"SteamCMD is signed in as {account} already")">
+                <ChildContent>Add the existing account to import games.</ChildContent>
+                <Action>
+                    <Button Primary Small Loading="_adding == account" OnClick="() => AddRememberedAsync(account)">Add @account</Button>
+                </Action>
+            </Alert>
+        }
+
+        @foreach (var profile in _profiles ?? [])
+        {
+            var signedIn = !string.IsNullOrWhiteSpace(profile.Username) && _signedIn.GetValueOrDefault(profile.Username);
+
+            <Card @key="profile" Title="@(string.IsNullOrWhiteSpace(profile.Username) ? "Add a Steam account" : profile.Username)">
+                <Extra>
+                    @if (signedIn && _status.GetValueOrDefault(profile.Username) is { } status)
+                    {
+                        <Typography Secondary Small>@Describe(status)</Typography>
+                    }
+                    <Button Text Small Danger Icon="IconType.X" title="Remove" OnClick="() => RemoveProfileAsync(profile)" />
+                </Extra>
+                <ChildContent>
+                    <SteamProfileEditor @bind-Username="profile.Username"
+                                        InstallDirectory="@profile.InstallDirectory"
+                                        InstallDirectoryChanged="value => InstallDirectoryChangedAsync(profile, value)"
+                                        StatusChanged="value => StatusChanged(profile, value)"
+                                        SignedIn="SignedInAsync" />
+                </ChildContent>
+            </Card>
+        }
+
+        <Flex Justify="Justify.End">
+            <Button Icon="IconType.Plus" OnClick="AddProfile" Disabled="_path is null || (_profiles?.Any(p => String.IsNullOrWhiteSpace(p.Username)) ?? false)">Add account</Button>
+        </Flex>
+    </Flex>
+</PageContent>
+
+@code {
+    string? _path;
+    string? _pathInput;
+    bool _editingPath;
+    bool _installing;
+    string _installStatus = "";
+    string? _adding;
+
+    List<SteamCmdProfile>? _profiles;
+    List<string> _remembered = [];
+    readonly Dictionary<string, bool> _signedIn = new(StringComparer.OrdinalIgnoreCase);
+    Dictionary<string, SteamLibraryStatus> _status = new(StringComparer.OrdinalIgnoreCase);
+
+    protected override async Task OnInitializedAsync()
+    {
+        Library.Changed += OnLibraryChanged;
+
+        FindSteamCmd();
+
+        await LoadProfilesAsync();
+        await LoadStatusAsync();
+    }
+
+    void FindSteamCmd()
+    {
+        _path = Locator.Find();
+        _pathInput = Store.Current.SteamCmdPath;
+    }
+
+    async Task LoadProfilesAsync()
+    {
+        try
+        {
+            _profiles = (await SteamCmd.Create().GetProfilesAsync()).ToList();
+        }
+        catch (Exception ex)
+        {
+            _profiles = [];
+
+            Notifications.Error(ex, "The Steam accounts could not be loaded");
+        }
+
+        _remembered = _path is null
+            ? []
+            : LANCommander.Steam.Services.SteamCmdLibraryReader.RememberedAccounts(_path)
+                .Where(account => !_profiles.Any(profile => String.Equals(profile.Username, account, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+
+        if (_profiles.Count == 0 && _remembered.Count == 0 && _path is not null)
+            AddProfile();
+    }
+
+    async Task LoadStatusAsync()
+        => _status = (await Library.GetStatusAsync(null)).ToDictionary(status => status.Username, StringComparer.OrdinalIgnoreCase);
+
+    void AddProfile() => _profiles!.Add(new SteamCmdProfile());
+
+    async Task InstallAsync()
+    {
+        _installing = true;
+
+        try
+        {
+            await Locator.InstallAsync(new SynchronousProgress<string>(status => InvokeAsync(() =>
+            {
+                _installStatus = status;
+                StateHasChanged();
+            })));
+
+            Notifications.Success("SteamCMD is installed");
+        }
+        catch (Exception ex)
+        {
+            Notifications.Error(ex, "SteamCMD could not be installed");
+        }
+        finally
+        {
+            _installing = false;
+        }
+
+        FindSteamCmd();
+
+        await LoadProfilesAsync();
+    }
+
+    async Task SavePath()
+    {
+        Store.Save(Store.Current with { SteamCmdPath = _pathInput });
+
+        FindSteamCmd();
+
+        if (_path is null)
+            Notifications.Error(String.IsNullOrWhiteSpace(_pathInput) ? "SteamCMD could not be found" : $"There is no SteamCMD at {_pathInput}");
+        else
+            _editingPath = false;
+
+        await LoadProfilesAsync();
+    }
+
+    /// <summary>Takes on an account SteamCMD is signed in as, once its sign-in is confirmed to still work.</summary>
+    async Task AddRememberedAsync(string account)
+    {
+        _adding = account;
+
+        try
+        {
+            var steamCmd = SteamCmd.Create();
+
+            if (await steamCmd.GetConnectionStatusAsync(account) == SteamCmdConnectionStatus.Authenticated)
+            {
+                await steamCmd.SaveProfileAsync(new SteamCmdProfile { Username = account });
+
+                Notifications.Success($"Added {account}");
+
+                await SignedInAsync(account);
+            }
+            else
+            {
+                // The sign-in has lapsed; ask for the password instead
+                _remembered.Remove(account);
+                _profiles!.RemoveAll(profile => String.IsNullOrWhiteSpace(profile.Username));
+                _profiles.Add(new SteamCmdProfile { Username = account });
+
+                Notifications.Warning($"SteamCMD's cached credentials for {account} have expired", "Sign in again below.");
+            }
+        }
+        catch (Exception ex)
+        {
+            Notifications.Error(ex, $"Could not add {account}");
+        }
+        finally
+        {
+            _adding = null;
+        }
+    }
+
+    async Task SignedInAsync(string username)
+    {
+        _signedIn[username] = true;
+
+        await LoadProfilesAsync();
+
+        // The library page shows the account's games as soon as they are read
+        await Library.ReadAsync(username, force: true);
+        await LoadStatusAsync();
+    }
+
+    void StatusChanged(SteamCmdProfile profile, bool signedIn)
+    {
+        if (!String.IsNullOrWhiteSpace(profile.Username))
+            _signedIn[profile.Username] = signedIn;
+    }
+
+    async Task InstallDirectoryChangedAsync(SteamCmdProfile profile, string? value)
+    {
+        profile.InstallDirectory = value ?? String.Empty;
+
+        if (String.IsNullOrWhiteSpace(profile.Username))
+            return;
+
+        try
+        {
+            await SteamCmd.Create().SaveProfileAsync(profile);
+        }
+        catch (Exception ex)
+        {
+            Notifications.Error(ex, "The install directory could not be saved");
+        }
+    }
+
+    async Task RemoveProfileAsync(SteamCmdProfile profile)
+    {
+        if (!String.IsNullOrWhiteSpace(profile.Username))
+        {
+            var progress = Notifications.ShowPersistent(NotificationLevel.Info, $"Signing out of {profile.Username}...");
+
+            try
+            {
+                var steamCmd = SteamCmd.Create();
+
+                await steamCmd.LogoutAsync(profile.Username);
+                await steamCmd.DeleteProfileAsync(profile.Username);
+
+                _profiles!.Remove(profile);
+
+                progress.Close();
+
+                Notifications.Success($"Signed out of {profile.Username}");
+            }
+            catch (Exception ex)
+            {
+                progress.Close();
+
+                Notifications.Error(ex, "Could not sign out of Steam");
+            }
+        }
+        else
+        {
+            _profiles!.Remove(profile);
+        }
+    }
+
+    static string Describe(SteamLibraryStatus status)
+        => status switch
+        {
+            { Reading: true, Total: > 0 } => $"Reading library: {status.Done:N0} of {status.Total:N0} apps",
+            { Reading: true } => "Reading library",
+            { Error: { } error } => error,
+            { ReadOn: { } read } => $"Library read {SteamFormat.Ago(read)}",
+            _ => "Library not read yet",
+        };
+
+    void OnLibraryChanged()
+        => InvokeAsync(async () =>
+        {
+            await LoadStatusAsync();
+            StateHasChanged();
+        });
+
+    public void Dispose() => Library.Changed -= OnLibraryChanged;
+}

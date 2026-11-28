@@ -1,0 +1,21 @@
+@* Moves between the plugin's import pages, which share a single entry in the server's navigation. *@
+
+<Flex Gap="Gap.Small" Wrap Style="margin-bottom: 16px">
+    @foreach (var (href, label, icon) in Sections)
+    {
+        <Button Href="@href" Icon="icon" Primary="@(href == Current)" Text="@(href != Current)">@label</Button>
+    }
+</Flex>
+
+@code {
+    /// <summary>The route of the page this sits on.</summary>
+    [Parameter, EditorRequired] public string Current { get; set; } = SteamRoutes.Library;
+
+    static readonly (string Href, string Label, IconType Icon)[] Sections =
+    [
+        (SteamRoutes.Library, "Library", IconType.Storefront),
+        (SteamRoutes.Imports, "Imports", IconType.ListChecks),
+        (SteamRoutes.Accounts, "Accounts", IconType.UserCircle),
+        (SteamRoutes.Settings, "Settings", IconType.Gear),
+    ];
+}

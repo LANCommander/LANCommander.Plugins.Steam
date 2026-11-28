@@ -126,6 +126,37 @@ Remove-SteamContent [-InstallDirectory] <string>
 Deletes the directory and everything in it, and returns a `SteamCmdStatus`. A directory that does
 not exist counts as removed.
 
+### `Update-SteamPackage`
+
+```powershell
+Update-SteamPackage [-AppId] <uint> [-Username <string>] [-CurrentVersion <string>] [-Directory <string>] [-Validate] [-Force]
+```
+
+Made for a game's **Package** script. Downloads the latest Windows build of the app with SteamCMD
+and returns a `Package` (`Path`, `Version`, `Changelog`). The server zips `Path` into a new archive
+and version of the game. `Version` is the Steam build id.
+
+- The files stay in `Packages\<AppId>` under the plugin's work directory between runs (or in
+  `-Directory`), so each run only downloads what changed. SteamCMD's own `steamapps` record is kept
+  beside the files rather than among them, so it does not end up in the archive.
+- When the build is the one `-CurrentVersion` names, it writes a warning and returns nothing, and
+  the server makes no new archive. `-Force` returns a package anyway.
+- Without `-Username` it signs in anonymously, which only works for free content. The account must
+  already be signed in on the Accounts tab.
+- `-Validate` checks every file against Steam's manifest rather than only the changed ones.
+
+A game imported from the Steam library with **Package script** ticked gets this script:
+
+```powershell
+$AppId = ($Game.CustomFields | Where-Object { $_.Name -eq 'AppId' } | Select-Object -First 1).Value
+
+if (-not $AppId) { $AppId = '620' }
+
+$CurrentVersion = $Game.Archives | Sort-Object -Property CreatedOn -Descending | Select-Object -First 1 -ExpandProperty Version
+
+Update-SteamPackage -AppId $AppId -Username 'myusername' -CurrentVersion $CurrentVersion
+```
+
 ## Steam store
 
 These cmdlets read public data and do not need SteamCMD.

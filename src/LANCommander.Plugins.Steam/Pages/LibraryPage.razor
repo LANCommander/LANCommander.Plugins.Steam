@@ -1,0 +1,82 @@
+@page "/Plugins/Steam"
+@inject SteamImportJobService Jobs
+@inject SteamSettingsStore Settings
+@inject IStorageLocationProvider StorageLocations
+@inject NotificationService Notifications
+
+<PageHeader Title="Steam" Subtitle="Import games from Steam">
+    <Extra>
+        <Button Icon="IconType.ArrowClockwise" OnClick="() => _browser!.RefreshAsync()" Loading="_browser?.Loading == true" Disabled="!_ready">Refresh</Button>
+    </Extra>
+</PageHeader>
+
+<PageContent>
+    <SteamSectionNav Current="@SteamRoutes.Library" />
+
+    <SteamLibraryBrowser @ref="_browser" @bind-Selected="_selected" ReadyChanged="ready => _ready = ready">
+        <Footer>
+            <Flex Align="Align.Center" Gap="Gap.Medium" Wrap>
+                <Select TValue="Guid" Items="_storageItems" @bind-Value="_storageLocationId" aria-label="Storage location" Style="width: 260px" />
+                <Tooltip Title="Create a package script for automatic updates">
+                    <Checkbox @bind-Value="_includePackageScript">Create package script</Checkbox>
+                </Tooltip>
+            </Flex>
+            <Button Primary Icon="IconType.DownloadSimple" OnClick="ImportSelected" Disabled="_selected.Count == 0">
+                @ImportLabel
+            </Button>
+        </Footer>
+    </SteamLibraryBrowser>
+</PageContent>
+
+@code {
+    SteamLibraryBrowser? _browser;
+    IList<SteamOwnedGame> _selected = new List<SteamOwnedGame>();
+    List<SelectItem<Guid>> _storageItems = [];
+    Guid _storageLocationId = Guid.Empty;
+    bool _includePackageScript;
+    bool _ready;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var settings = Settings.Current;
+
+        _includePackageScript = settings.IncludePackageScript;
+
+        try
+        {
+            var locations = await StorageLocations.GetAsync(StorageLocationType.Archive);
+
+            _storageItems = locations.Select(location => new SelectItem<Guid>(location.Id, location.Default ? $"{location.Path} (default)" : location.Path)).ToList();
+            _storageLocationId = locations.FirstOrDefault(location => location.Id == settings.DefaultStorageLocationId)?.Id
+                                 ?? locations.FirstOrDefault(location => location.Default)?.Id
+                                 ?? locations.FirstOrDefault()?.Id
+                                 ?? Guid.Empty;
+        }
+        catch (Exception exception)
+        {
+            Notifications.Error(exception, "Could not read the storage locations");
+        }
+    }
+
+    string ImportLabel => _selected.Count switch
+    {
+        0 => "Import",
+        1 => "Import 1 game",
+        var count => $"Import {count.ToString("N0", CultureInfo.CurrentCulture)} games",
+    };
+
+    void ImportSelected()
+    {
+        var (queued, skipped) = Jobs.EnqueueAll(_selected, _storageLocationId, _includePackageScript);
+
+        _selected = new List<SteamOwnedGame>();
+
+        if (queued > 0)
+            Notifications.Success(
+                queued == 1 ? "Queued 1 game for import" : $"Queued {queued} games for import",
+                action: new NotificationAction("View imports", SteamRoutes.Imports));
+
+        if (skipped.Count > 0)
+            Notifications.Warning("Already importing", string.Join(", ", skipped));
+    }
+}

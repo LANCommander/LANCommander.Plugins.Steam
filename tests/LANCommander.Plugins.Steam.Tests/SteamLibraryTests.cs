@@ -1,0 +1,334 @@
+using LANCommander.Plugins.Steam.Api;
+using LANCommander.Plugins.Steam.Storage;
+using LANCommander.Steam.Models;
+using LANCommander.Steam.Services;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace LANCommander.Plugins.Steam.Tests;
+
+public class SteamCmdLibraryOutputTests
+{
+    // As SteamCMD prints them; apps lists stop at 32 entries
+    private const string Licenses = """
+        Logging in user 'someone' [U:1:1] to Steam Public...OK
+        Waiting for user info...OK
+        License packageID 0:
+         - State   : Active (flags 0x200) - Purchased : Thu Jan  4 20:33:16 2007 in "", Complimentary
+         - Apps	: 5, 7, 440,  (3 in total)
+         - Depots   : 1, 2,  (2 in total)
+        License packageID 7:
+         - State   : Active, Borrowed (flags 0x4200) - Purchased : Wed Jul  8 00:16:29 2020 in "US", Family Group
+         - Original Owner : 7545268
+         - Apps	: 10, 80,  (2 in total)
+         - Depots   : 0, 95,  (2 in total)
+        License packageID 11:
+         - State   : Active (flags 0x200) - Purchased : Sun Aug 26 00:50:57 2007 in "US", Credit Card
+         - Apps	: 220, 240, 380,  (3 in total)
+         - Depots   : 221, 241,  (2 in total)
+        License packageID 12:
+         - State   : Inactive (flags 0x0) - Purchased : Sun Aug 26 00:50:57 2007 in "US", Credit Card
+         - Apps	: 999,  (1 in total)
+         - Depots   : 0,  (1 in total)
+        License packageID 378778:
+         - State   : Active (flags 0x200) - Purchased : Fri Dec 30 00:05:27 2022 in "US", Credit Card
+         - Apps	: 1118310, 1205330, ... (71 in total)
+         - Depots   : 1, ... (90 in total)
+        """;
+
+    [Fact]
+    public void LicensesSayWhatTheAccountOwnsOutright()
+    {
+        var licenses = SteamCmdLibraryReader.ParseLicenses(Licenses);
+
+        Assert.Equal([0u, 7u, 11u, 12u, 378778u], licenses.Select(license => license.PackageId));
+        Assert.Equal([11u, 378778u], licenses.Where(license => license.Owned).Select(license => license.PackageId));
+        Assert.True(licenses.Single(license => license.PackageId == 7).Borrowed);
+        Assert.False(licenses.Single(license => license.PackageId == 12).Active);
+        Assert.Equal([220u, 240u, 380u], licenses.Single(license => license.PackageId == 11).AppIds);
+
+        var truncated = licenses.Single(license => license.PackageId == 378778);
+
+        Assert.True(truncated.Truncated);
+        Assert.Equal([1118310u, 1205330u], truncated.AppIds);
+    }
+
+    [Fact]
+    public void APackagesInfoListsAllItsApps()
+    {
+        var packages = SteamCmdLibraryReader.ParsePackageApps("""
+            PackageID : 378778, change number : 39960572/39960572
+            "378778"
+            {
+            	"packageid"		"378778"
+            	"appids"
+            	{
+            		"0"		"1118310"
+            		"1"		"1205330"
+            		"2"		"1205580"
+            	}
+            	"depotids"
+            	{
+            		"0"		"1118311"
+            	}
+            }
+            """);
+
+        Assert.Equal([1118310u, 1205330u, 1205580u], packages[378778]);
+    }
+
+    [Fact]
+    public void AppInfoGivesTheNameKindAndWindowsSize()
+    {
+        var apps = SteamCmdLibraryReader.ParseAppInfo("""
+            AppID : 220, change number : 40848467/40848467, last change : Sun Nov 15 03:23:06 2026
+            "220"
+            {
+            	"common"
+            	{
+            		"name"		"Half-Life 2"
+            		"type"		"Game"
+            		"oslist"		"windows,macos,linux"
+            		"icon"		"fcfb366051782b8ebf2aa297f3b746395858cb62"
+            	}
+            	"depots"
+            	{
+            		"markdlcdepots"		"1"
+            		"221"
+            		{
+            			"manifests" { "public" { "size"		"1000" "download"		"500" } }
+            		}
+            		"222"
+            		{
+            			"config" { "oslist"		"windows" }
+            			"manifests" { "public" { "size"		"200" } }
+            		}
+            		"223"
+            		{
+            			"config" { "oslist"		"macos" }
+            			"manifests" { "public" { "size"		"300" } }
+            		}
+            		"224"
+            		{
+            			"config" { "oslist"		"windows" "language"		"german" }
+            			"manifests" { "public" { "size"		"50" } }
+            		}
+            		"225"
+            		{
+            			"dlcappid"		"340"
+            			"manifests" { "public" { "size"		"70" } }
+            		}
+            		"226"
+            		{
+            			"config" { "oslist"		"windows" "osarch"		"32" }
+            			"manifests" { "public" { "size"		"80" } }
+            		}
+            		"227"
+            		{
+            			"config" { "oslist"		"windows" "osarch"		"64" }
+            			"manifests" { "public" { "size"		"90" } }
+            		}
+            		"228"
+            		{
+            			"depotfromapp"		"215"
+            		}
+            	}
+            }
+            AppID : 240, change number : 1/1, last change : Sun Nov 15 03:23:06 2026
+            "240"
+            {
+            	"common"
+            	{
+            		"name"		"Some DLC"
+            		"type"		"DLC"
+            	}
+            }
+            """);
+
+        Assert.Equal([220u, 240u], apps.Select(app => app.AppId));
+
+        var game = apps[0];
+
+        Assert.Equal("Half-Life 2", game.Name);
+        Assert.True(game.IsGame);
+        Assert.Equal("40848467", game.ChangeNumber);
+        // Every platform's depot, Windows', and the 64-bit one; not the Mac, German, DLC or 32-bit ones
+        Assert.Equal(1000 + 200 + 90, game.Size);
+        Assert.Equal("https://media.steampowered.com/steamcommunity/public/images/apps/220/fcfb366051782b8ebf2aa297f3b746395858cb62.jpg", game.IconUrl);
+
+        Assert.False(apps[1].IsGame);
+        Assert.Null(apps[1].Size);
+    }
+
+    [Fact]
+    public void TheAccountsSteamCmdRemembersAreReadFromItsConfig()
+    {
+        var accounts = SteamCmdLibraryReader.ParseRememberedAccounts("""
+            "InstallConfigStore"
+            {
+            	"Software"
+            	{
+            		"Valve"
+            		{
+            			"Steam"
+            			{
+            				"CellID"		"1"
+            				"Accounts"
+            				{
+            					"someone"
+            					{
+            						"SteamID"		"76561197960287930"
+            					}
+            				}
+            			}
+            		}
+            	}
+            }
+            """);
+
+        Assert.Equal(["someone"], accounts);
+    }
+}
+
+public class SteamLibraryServiceTests : IDisposable
+{
+    private readonly TempDirectory _directory = new();
+
+    public void Dispose() => _directory.Dispose();
+
+    [Fact]
+    public async Task TheLibraryListsTheWindowsGamesAnAccountOwns()
+    {
+        var source = new FakeLibrarySource();
+        var library = await LibraryFor(source, "someone");
+
+        await library.ReadAccountAsync("someone", force: false, CancellationToken.None);
+
+        var games = await library.GetGamesAsync(null);
+
+        // Not the DLC, nor the game with no Windows version
+        Assert.Equal(["Half-Life 2", "Portal 2"], games.Select(game => game.Name));
+        Assert.Equal(5_000_000_000, games.Single(game => game.AppId == 620).Size);
+        Assert.All(games, game => Assert.Equal("someone", game.Username));
+
+        var status = Assert.Single(await library.GetStatusAsync("someone"));
+
+        Assert.False(status.Reading);
+        Assert.NotNull(status.ReadOn);
+        Assert.Null(status.Error);
+    }
+
+    [Fact]
+    public async Task ReadingAgainOnlyLooksUpNewApps()
+    {
+        var source = new FakeLibrarySource();
+        var library = await LibraryFor(source, "someone");
+
+        await library.ReadAccountAsync("someone", force: false, CancellationToken.None);
+
+        source.Owned.Add(400);
+
+        // A fresh service reads what the first stored
+        var again = await LibraryFor(source, "someone");
+
+        Assert.Equal(2, (await again.GetGamesAsync(null)).Count);
+
+        await again.ReadAccountAsync("someone", force: false, CancellationToken.None);
+
+        Assert.Equal([400u], source.Requested.Last());
+        Assert.Contains("Portal", (await again.GetGamesAsync("someone")).Select(game => game.Name));
+    }
+
+    [Fact]
+    public async Task AFailedReadSaysWhy()
+    {
+        var source = new FakeLibrarySource { Failure = new SteamLibraryReadException("SteamCMD could not sign in as someone: it is not signed in.") };
+        var library = await LibraryFor(source, "someone");
+
+        await library.ReadAccountAsync("someone", force: false, CancellationToken.None);
+
+        Assert.Equal("SteamCMD could not sign in as someone: it is not signed in.", Assert.Single(await library.GetStatusAsync(null)).Error);
+        Assert.Empty(await library.GetGamesAsync(null));
+    }
+
+    private async Task<SteamLibraryService> LibraryFor(FakeLibrarySource source, params string[] accounts)
+    {
+        var profiles = new SteamCmdProfileStore(_directory.PluginPaths);
+
+        foreach (var account in accounts)
+            await profiles.SaveAsync(new SteamCmdProfile { Username = account });
+
+        return new SteamLibraryService(_directory.PluginPaths, profiles, source, NullLogger<SteamLibraryService>.Instance);
+    }
+
+    internal sealed class FakeLibrarySource : ISteamLibrarySource
+    {
+        public List<uint> Owned { get; } = [220, 620, 621, 700];
+
+        public List<IReadOnlyCollection<uint>> Requested { get; } = [];
+
+        public Exception? Failure { get; init; }
+
+        private static readonly Dictionary<uint, SteamAppSummary> Apps = new()
+        {
+            [220] = new(220, "Half-Life 2", "Game", "windows,macos,linux", "abc", 6_000_000_000, "1"),
+            [620] = new(620, "Portal 2", "game", null, null, 5_000_000_000, "1"),
+            [621] = new(621, "Portal 2 Soundtrack", "DLC", null, null, null, "1"),
+            [700] = new(700, "Linux Only", "Game", "linux", null, 1, "1"),
+            [400] = new(400, "Portal", "Game", "windows", null, 3_000_000_000, "1"),
+        };
+
+        public Task<IReadOnlyList<uint>> GetOwnedAppIdsAsync(string username, CancellationToken cancellationToken)
+            => Failure is not null ? Task.FromException<IReadOnlyList<uint>>(Failure) : Task.FromResult<IReadOnlyList<uint>>(Owned.ToList());
+
+        public Task<IReadOnlyList<SteamAppSummary>> GetAppInfoAsync(string username, IReadOnlyCollection<uint> appIds, IProgress<int>? progress, CancellationToken cancellationToken)
+        {
+            Requested.Add(appIds.ToList());
+
+            progress?.Report(appIds.Count);
+
+            return Task.FromResult<IReadOnlyList<SteamAppSummary>>(appIds.Where(Apps.ContainsKey).Select(id => Apps[id]).ToList());
+        }
+    }
+}
+
+public class SteamCmdLocatorTests : IDisposable
+{
+    private readonly TempDirectory _directory = new();
+
+    public void Dispose() => _directory.Dispose();
+
+    [Fact]
+    public void ASteamCmdThePluginInstalledIsFoundAndSaved()
+    {
+        var settings = new SteamSettingsStore(_directory.PluginPaths);
+        var executable = Path.Combine(_directory.PluginPaths.SteamCmd, OperatingSystem.IsWindows() ? "steamcmd.exe" : "steamcmd.sh");
+
+        Directory.CreateDirectory(_directory.PluginPaths.SteamCmd);
+        File.WriteAllText(executable, "");
+
+        Assert.Equal(executable, Locator(settings).Find());
+        Assert.Equal(executable, new SteamSettingsStore(_directory.PluginPaths).Current.SteamCmdPath);
+    }
+
+    [Fact]
+    public void ASavedPathIsUsedWhileItExists()
+    {
+        var settings = new SteamSettingsStore(_directory.PluginPaths);
+        var executable = Path.Combine(_directory.Path, "elsewhere", "steamcmd.exe");
+
+        Directory.CreateDirectory(Path.GetDirectoryName(executable)!);
+        File.WriteAllText(executable, "");
+
+        settings.Save(settings.Current with { SteamCmdPath = executable });
+
+        Assert.Equal(executable, Locator(settings).Find());
+    }
+
+    private SteamCmdLocator Locator(SteamSettingsStore settings)
+        => new(
+            settings,
+            _directory.PluginPaths,
+            new ServiceCollection().AddHttpClient().BuildServiceProvider().GetRequiredService<IHttpClientFactory>(),
+            NullLogger<SteamCmdLocator>.Instance);
+}

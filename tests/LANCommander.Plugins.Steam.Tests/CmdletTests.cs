@@ -28,6 +28,7 @@ public class CmdletTests : IDisposable
         services.AddLogging();
 
         SteamPlugin.AddSteamServices(services, _ => _directory.PluginPaths);
+        FakeHost.IsolateSteamCmd(services);
 
         _services = services.BuildServiceProvider();
 
@@ -51,7 +52,7 @@ public class CmdletTests : IDisposable
                      "Connect-SteamCmd", "Disconnect-SteamCmd", "Get-SteamAppInfo", "Get-SteamCmdConnectionStatus",
                      "Get-SteamCmdPath", "Get-SteamCmdProfile", "Get-SteamCmdProfiles", "Get-SteamWebAssetUri",
                      "Install-SteamContent", "Remove-SteamCmdProfile", "Remove-SteamContent", "Search-SteamGames",
-                     "Set-SteamCmdProfile",
+                     "Set-SteamCmdProfile", "Update-SteamPackage",
                  })
             Assert.Contains(name, commands);
     }

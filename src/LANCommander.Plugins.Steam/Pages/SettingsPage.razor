@@ -1,0 +1,123 @@
+@page "/Plugins/Steam/Settings"
+@inject SteamSettingsStore Store
+@inject IStorageLocationProvider StorageLocations
+@inject IRedistributableProvider Redistributables
+@inject NotificationService Notifications
+
+<PageHeader Title="Steam" Subtitle="Settings">
+    <Extra>
+        <Button Primary OnClick="Save" Loading="_saving">Save</Button>
+    </Extra>
+</PageHeader>
+
+<PageContent>
+    <SteamSectionNav Current="@SteamRoutes.Settings" />
+
+    <Form Model="_model" OnSubmit="Save" Loading="_saving">
+        <FormItem Label="Work directory" Help="@($"The path where SteamCMD will download games. Games with package scripts are persisted here for faster packaging in the future. Leave empty to use the default storage location.")">
+            <TextInput @bind-Value="_model.WorkDirectory" Placeholder="@Store.WorkDirectory" />
+        </FormItem>
+
+        <FormItem Label="Concurrent imports" Help="How many sessions of SteamCMD should run at the same time for importing. SteamCMD can stall with more than two or three sessions at once, so keep this low.">
+            <NumberInput TValue="int" @bind-Value="_model.MaxConcurrentImports" Min="1" Max="8" />
+        </FormItem>
+
+        <FormItem Label="Default storage location">
+            <Select TValue="Guid" Items="_storageItems" @bind-Value="_model.DefaultStorageLocationId" />
+        </FormItem>
+
+        <FormItem Label="Redistributables" Help="Automatically attach selected redistributables to the imported games.">
+            <Select TValue="Guid" Items="_redistributableItems" Multiple Searchable @bind-Values="_model.Redistributables" Placeholder="None" />
+        </FormItem>
+
+        <FormItem Label="Create package script" Help="Controls the default setting for creating a package script for imports,">
+            <Switch @bind-Value="_model.IncludePackageScript" />
+        </FormItem>
+
+        <FormItem Label="Keep work files" Help="Leave each import's downloads and package in the work directory afterwards, for troubleshooting.">
+            <Switch @bind-Value="_model.KeepWorkFiles" />
+        </FormItem>
+    </Form>
+</PageContent>
+
+@code {
+    readonly SettingsModel _model = new();
+    List<SelectItem<Guid>> _storageItems = [new(Guid.Empty, "The server's default")];
+    List<SelectItem<Guid>> _redistributableItems = [];
+    bool _saving;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var current = Store.Current;
+
+        _model.WorkDirectory = current.WorkDirectory;
+        _model.MaxConcurrentImports = current.MaxConcurrentImports;
+        _model.DefaultStorageLocationId = current.DefaultStorageLocationId ?? Guid.Empty;
+        _model.IncludePackageScript = current.IncludePackageScript;
+        _model.KeepWorkFiles = current.KeepWorkFiles;
+        _model.Redistributables = current.Redistributables;
+
+        try
+        {
+            var locations = await StorageLocations.GetAsync(StorageLocationType.Archive);
+
+            _storageItems = [.. _storageItems, .. locations.Select(location => new SelectItem<Guid>(location.Id, location.Path))];
+        }
+        catch (Exception exception)
+        {
+            Notifications.Error(exception, "Could not read the storage locations");
+        }
+
+        try
+        {
+            var redistributables = await Redistributables.GetAsync();
+
+            _redistributableItems = redistributables.Select(redistributable => new SelectItem<Guid>(redistributable.Id, redistributable.Name)).ToList();
+            // Drop any chosen before that the server no longer has, so they are not saved back
+            _model.Redistributables = _model.Redistributables.Where(id => redistributables.Any(redistributable => redistributable.Id == id)).ToList();
+        }
+        catch (Exception exception)
+        {
+            Notifications.Error(exception, "Could not read the redistributables");
+        }
+    }
+
+    void Save()
+    {
+        _saving = true;
+
+        try
+        {
+            // The SteamCMD path is kept as it is; it is set on the Accounts tab
+            Store.Save(Store.Current with
+            {
+                WorkDirectory = _model.WorkDirectory,
+                MaxConcurrentImports = _model.MaxConcurrentImports,
+                DefaultStorageLocationId = _model.DefaultStorageLocationId == Guid.Empty ? null : _model.DefaultStorageLocationId,
+                IncludePackageScript = _model.IncludePackageScript,
+                KeepWorkFiles = _model.KeepWorkFiles,
+                Redistributables = _model.Redistributables.ToList(),
+            });
+
+            Notifications.Success("Steam settings saved");
+        }
+        catch (Exception exception)
+        {
+            Notifications.Error(exception, "Could not save the Steam settings");
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    sealed class SettingsModel
+    {
+        public string? WorkDirectory { get; set; }
+        public int MaxConcurrentImports { get; set; } = 1;
+        public Guid DefaultStorageLocationId { get; set; }
+        public bool IncludePackageScript { get; set; } = true;
+        public bool KeepWorkFiles { get; set; }
+        public IEnumerable<Guid> Redistributables { get; set; } = [];
+    }
+}

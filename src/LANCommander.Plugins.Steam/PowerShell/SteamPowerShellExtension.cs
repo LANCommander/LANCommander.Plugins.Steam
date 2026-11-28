@@ -28,6 +28,7 @@ public sealed class SteamPowerShellExtension : IPluginPowerShellExtension
         typeof(RemoveSteamContentCmdlet),
         typeof(SearchSteamGamesCmdlet),
         typeof(SetSteamCmdProfileCmdlet),
+        typeof(UpdateSteamPackageCmdlet),
     ];
 
     public SteamPowerShellExtension(IServiceProvider services) => SteamScriptServices.Attach(services);
