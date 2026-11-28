@@ -38,7 +38,9 @@ else
 
             <Flex Vertical Gap="Gap.Small">
                 <Typography Secondary Small>
-                    @(total > 0
+                    @(reading.All(status => status.Waiting)
+                        ? $"Waiting for an import to finish with SteamCMD before reading {string.Join(", ", reading.Select(status => status.Username))}'s library"
+                        : total > 0
                         ? $"Reading {string.Join(", ", reading.Select(status => status.Username))}'s library from Steam: {done:N0} of {total:N0} apps"
                         : $"Reading {string.Join(", ", reading.Select(status => status.Username))}'s licenses from Steam")
                 </Typography>

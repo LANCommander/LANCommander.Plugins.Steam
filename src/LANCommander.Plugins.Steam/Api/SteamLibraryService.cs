@@ -68,7 +68,8 @@ public sealed record SteamCachedApp
 /// <param name="Done">Apps read so far, while reading app info.</param>
 /// <param name="Total">Apps to read, while reading app info.</param>
 /// <param name="Error">Why the last read failed, if it did.</param>
-public sealed record SteamLibraryStatus(string Username, DateTimeOffset? ReadOn, bool Reading, int Done, int Total, string? Error);
+/// <param name="Waiting">Waiting for another SteamCMD session signed in as the account, such as a download, to finish.</param>
+public sealed record SteamLibraryStatus(string Username, DateTimeOffset? ReadOn, bool Reading, int Done, int Total, string? Error, bool Waiting = false);
 
 /// <summary>
 /// The games the signed-in Steam accounts own, read through SteamCMD in the background and kept on
@@ -180,7 +181,13 @@ public sealed class SteamLibraryService : IDisposable
     {
         try
         {
+            // Only one session may be signed in as an account at once, so a download holds up the read
+            if (SteamCmdAccountLock.IsHeld(username))
+                Update(username, status => status with { Waiting = true });
+
             var owned = await _source.GetOwnedAppIdsAsync(username, cancellationToken);
+
+            Update(username, status => status with { Waiting = false });
             var apps = Apps();
             var now = DateTimeOffset.UtcNow;
             var lifetime = force ? TimeSpan.FromDays(1) : AppLifetime;
@@ -231,7 +238,7 @@ public sealed class SteamLibraryService : IDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            Update(username, status => status with { Reading = false });
+            Update(username, status => status with { Reading = false, Waiting = false });
         }
         catch (Exception exception)
         {
@@ -240,6 +247,7 @@ public sealed class SteamLibraryService : IDisposable
             Update(username, status => status with
             {
                 Reading = false,
+                Waiting = false,
                 Error = exception is SteamLibraryReadException or ArgumentException
                     ? exception.Message
                     : $"The library of {username} could not be read: {exception.Message}",

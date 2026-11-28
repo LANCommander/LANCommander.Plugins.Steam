@@ -73,7 +73,7 @@
         {
             var signedIn = !string.IsNullOrWhiteSpace(profile.Username) && _signedIn.GetValueOrDefault(profile.Username);
 
-            <Card @key="profile" Title="@(string.IsNullOrWhiteSpace(profile.Username) ? "Add a Steam account" : profile.Username)">
+            <Card @key="@(ReferenceEquals(profile, _new) ? "(new)" : profile.Username)" Title="@(string.IsNullOrWhiteSpace(profile.Username) ? "Add a Steam account" : profile.Username)">
                 <Extra>
                     @if (signedIn && _status.GetValueOrDefault(profile.Username) is { } status)
                     {
@@ -152,7 +152,14 @@
     async Task LoadStatusAsync()
         => _status = (await Library.GetStatusAsync(null)).ToDictionary(status => status.Username, StringComparer.OrdinalIgnoreCase);
 
-    void AddProfile() => _profiles!.Add(new SteamCmdProfile());
+    // The account being added keeps its card while its username is typed; the others are known by theirs
+    SteamCmdProfile? _new;
+
+    void AddProfile()
+    {
+        _new = new SteamCmdProfile();
+        _profiles!.Add(_new);
+    }
 
     async Task InstallAsync()
     {
@@ -302,6 +309,7 @@
     static string Describe(SteamLibraryStatus status)
         => status switch
         {
+            { Waiting: true } => "Waiting for an import to finish with SteamCMD",
             { Reading: true, Total: > 0 } => $"Reading library: {status.Done:N0} of {status.Total:N0} apps",
             { Reading: true } => "Reading library",
             { Error: { } error } => error,

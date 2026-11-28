@@ -332,3 +332,41 @@ public class SteamCmdLocatorTests : IDisposable
             new ServiceCollection().AddHttpClient().BuildServiceProvider().GetRequiredService<IHttpClientFactory>(),
             NullLogger<SteamCmdLocator>.Instance);
 }
+
+public class SteamCmdAccountLockTests
+{
+    [Fact]
+    public async Task OneSessionAtATimeSignsInAsAnAccount()
+    {
+        var username = $"lock_{Guid.NewGuid():N}";
+
+        using (await SteamCmdAccountLock.AcquireAsync(username))
+        {
+            Assert.True(SteamCmdAccountLock.IsHeld(username.ToUpperInvariant()));
+
+            var second = SteamCmdAccountLock.AcquireAsync(username);
+
+            await Task.Delay(50);
+            Assert.False(second.IsCompleted);
+
+            // Another account, and anonymous sessions, are not held up
+            using (await SteamCmdAccountLock.AcquireAsync($"{username}_other"))
+            using (await SteamCmdAccountLock.AcquireAsync("anonymous"))
+            {
+            }
+
+            _ = second.ContinueWith(task => task.Result.Dispose(), TaskScheduler.Default);
+        }
+
+        await Task.Delay(50);
+        Assert.False(SteamCmdAccountLock.IsHeld(username));
+    }
+
+    [Theory]
+    [InlineData("+login someone +quit", "someone")]
+    [InlineData("+login someone hunter2 +quit", "someone")]
+    [InlineData("+@sSteamCmdForcePlatformType windows +login anonymous +app_update 90", "anonymous")]
+    [InlineData("+quit", null)]
+    public void TheAccountIsReadFromTheCommandLine(string arguments, string? expected)
+        => Assert.Equal(expected, SteamCmdAccountLock.AccountIn(arguments));
+}

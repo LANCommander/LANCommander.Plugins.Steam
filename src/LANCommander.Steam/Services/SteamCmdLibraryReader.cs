@@ -117,11 +117,11 @@ public static partial class SteamCmdLibraryReader
 
         var read = 0;
 
-        // Sessions signed in as the same account stall each other when run side by side, so this
-        // is one session however many apps there are
+        // App info is public, so this signs in anonymously and leaves the account free for
+        // downloads. One session however many apps: several side by side stall each other.
         var (output, _) = await RunScriptAsync(
             steamCmdPath,
-            username,
+            "anonymous",
             appIds.Select(id => $"app_info_print {id.ToString(CultureInfo.InvariantCulture)}"),
             logger,
             line =>
@@ -440,6 +440,9 @@ public static partial class SteamCmdLibraryReader
 
         start.ArgumentList.Add("+quit");
 
+        // One session signed in as an account at a time; see SteamCmdAccountLock
+        using var account = await SteamCmdAccountLock.AcquireAsync(username, cancellationToken);
+
         using var process = new Process { StartInfo = start };
 
         var output = new StringBuilder();
@@ -485,7 +488,7 @@ public static partial class SteamCmdLibraryReader
 
         logger?.LogDebug("SteamCMD read {Arguments} for {Username} and exited with {ExitCode}", string.Join(' ', arguments), username, process.ExitCode);
 
-        if (error is not null && error.Contains("not signed in", StringComparison.OrdinalIgnoreCase))
+        if (username != "anonymous" && error is not null && error.Contains("not signed in", StringComparison.OrdinalIgnoreCase))
             throw new SteamLibraryReadException($"SteamCMD could not sign in as {username}: {error}");
 
         return (output.ToString(), error);

@@ -90,6 +90,11 @@ public class SteamCmdService(
                 return SteamCmdConnectionStatus.NotInstalled;
             }
 
+            // A session signed in as the account now, such as a download, shows it is signed in;
+            // signing in beside it could spoil the sign-in SteamCMD keeps
+            if (SteamCmdAccountLock.IsHeld(username))
+                return SteamCmdConnectionStatus.Authenticated;
+
             // Try to run steamcmd with +quit to check if it's working
             var result = await ExecuteSteamCmdCommandAsync("+quit");
             
@@ -544,12 +549,15 @@ public class SteamCmdService(
             {
                 throw new InvalidOperationException("SteamCMD executable path is not configured");
             }
-            
+
+            using var account = await SteamCmdAccountLock.AcquireAsync(SteamCmdAccountLock.AccountIn(arguments), cancellationToken);
+
             var processStartInfo = new ProcessStartInfo
             {
                 FileName = ExecutablePath,
                 Arguments = arguments,
                 UseShellExecute = false,
+                RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 CreateNoWindow = true,
@@ -562,6 +570,9 @@ public class SteamCmdService(
             var error = new StringBuilder();
 
             process.Start();
+
+            // Nothing answers a password or Steam Guard prompt, so SteamCMD gives up rather than waits
+            process.StandardInput.Close();
 
             // Read streams with \r and \n as line delimiters so we get progress updates in real time.
             // SteamCMD uses \r for progress lines and full buffering when piped; BeginOutputReadLine
@@ -604,7 +615,8 @@ public class SteamCmdService(
             catch (OperationCanceledException)
             {
                 _logger?.LogWarning("SteamCMD operation was cancelled");
-                process.Kill();
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync(CancellationToken.None);
                 throw;
             }
             catch (Exception ex)
@@ -757,6 +769,8 @@ public class SteamCmdService(
             {
                 throw new InvalidOperationException("SteamCMD executable path is not configured");
             }
+
+            using var account = await SteamCmdAccountLock.AcquireAsync(SteamCmdAccountLock.AccountIn(arguments));
             
             var processStartInfo = new ProcessStartInfo
             {
@@ -794,7 +808,10 @@ public class SteamCmdService(
             };
 
             process.Start();
-            
+
+            // Nothing answers a password or Steam Guard prompt, so SteamCMD gives up rather than waits
+            process.StandardInput.Close();
+
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
 
@@ -809,12 +826,18 @@ public class SteamCmdService(
             {
                 _logger?.LogWarning("SteamCMD timed out");
 
-                process.Kill();
+                process.Kill(entireProcessTree: true);
             }
             catch (Exception ex)
             {
                 _logger?.LogError(ex,  "Error while executing SteamCMD");
+
+                if (!process.HasExited)
+                    process.Kill(entireProcessTree: true);
             }
+
+            // A killed process takes a moment to go, and has no exit code until it has
+            await process.WaitForExitAsync();
 
             return new SteamCmdResult
             {
