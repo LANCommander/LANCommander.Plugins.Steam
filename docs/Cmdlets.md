@@ -129,7 +129,7 @@ not exist counts as removed.
 ### `Update-SteamPackage`
 
 ```powershell
-Update-SteamPackage [-AppId] <uint> [-Username <string>] [-CurrentVersion <string>] [-Directory <string>] [-Validate] [-Force]
+Update-SteamPackage [-AppId] <uint> [-Username <string>] [-Branch <string>] [-BranchPassword <string>] [-CurrentVersion <string>] [-Directory <string>] [-Validate] [-Force]
 ```
 
 Made for a game's **Package** script. Downloads the latest Windows build of the app with SteamCMD
@@ -144,8 +144,12 @@ and version of the game. `Version` is the Steam build id.
 - Without `-Username` it signs in anonymously, which only works for free content. The account must
   already be signed in on the Accounts tab.
 - `-Validate` checks every file against Steam's manifest rather than only the changed ones.
+- `-Branch` follows a branch other than the current release, such as `previous_version`, with
+  `-BranchPassword` for a branch that has one. Each branch is kept in its own
+  `Packages\<AppId>-<Branch>` directory.
 
-A game imported from the Steam library with **Package script** ticked gets this script:
+A game imported from the Steam library with **Create package script** ticked gets this script
+(with `-Branch` added when a branch was picked for it):
 
 ```powershell
 $AppId = ($Game.CustomFields | Where-Object { $_.Name -eq 'AppId' } | Select-Object -First 1).Value

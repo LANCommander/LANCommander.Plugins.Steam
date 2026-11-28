@@ -143,6 +143,7 @@ public sealed class SteamImportJobService
             StorageLocationId = request.StorageLocationId,
             IncludePackageScript = request.IncludePackageScript,
             IconUrl = request.IconUrl,
+            Build = request.Build,
             Stage = SteamImportStage.Queued,
             CreatedOn = _time.GetUtcNow(),
         };

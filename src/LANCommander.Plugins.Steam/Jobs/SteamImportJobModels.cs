@@ -26,6 +26,49 @@ public static class SteamImportStageExtensions
     public static bool IsActive(this SteamImportStage stage) => !stage.IsFinished();
 }
 
+/// <summary>
+/// Which build of a game to import: the current release, a branch, or each depot at an exact
+/// manifest.
+/// </summary>
+public sealed record SteamBuildChoice
+{
+    /// <summary>The branch to download, or null for the current release.</summary>
+    public string? Branch { get; init; }
+
+    /// <summary>The branch's password, when it has one.</summary>
+    public string? BranchPassword { get; init; }
+
+    /// <summary>
+    /// Depots to download at these manifests, by depot, instead of a branch: how a build no branch
+    /// points at any more is imported.
+    /// </summary>
+    public Dictionary<uint, ulong>? Manifests { get; init; }
+
+    /// <summary>The build id Steam gives the branch, or the version to call a build pinned by manifests.</summary>
+    public string? Version { get; init; }
+
+    /// <summary>The current release, which is what an import gets unless told otherwise.</summary>
+    public static SteamBuildChoice Latest { get; } = new();
+
+    [JsonIgnore]
+    public bool IsPinned => Manifests is { Count: > 0 };
+
+    [JsonIgnore]
+    public bool IsLatest => !IsPinned && (string.IsNullOrWhiteSpace(Branch) || string.Equals(Branch, LANCommander.Steam.Services.SteamBranch.Public, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The branch to give SteamCMD, null for the current release.</summary>
+    [JsonIgnore]
+    public string? SteamBranch => IsLatest || IsPinned ? null : Branch;
+
+    /// <summary>A short description, e.g. <c>previous_version</c> or <c>Build 1.5.4 (manifests)</c>.</summary>
+    public string Describe()
+        => IsPinned
+            ? $"{Version ?? "Custom"} (manifests)"
+            : IsLatest
+                ? "Latest"
+                : Branch!;
+}
+
 /// <summary>What an administrator asked to import.</summary>
 /// <param name="AppId">Steam's id for the game.</param>
 /// <param name="Title">The game's name in the Steam library.</param>
@@ -35,13 +78,15 @@ public static class SteamImportStageExtensions
 /// Give the game a package script, so the server can update it from Steam later.
 /// </param>
 /// <param name="IconUrl">The game's icon, as the library lists it.</param>
+/// <param name="Build">Which build to import; the current release when null.</param>
 public sealed record SteamImportRequest(
     uint AppId,
     string Title,
     string Username,
     Guid? StorageLocationId,
     bool IncludePackageScript,
-    string? IconUrl = null);
+    string? IconUrl = null,
+    SteamBuildChoice? Build = null);
 
 /// <summary>An import as it stands at one moment.</summary>
 public sealed record SteamImportJobSnapshot
@@ -53,6 +98,9 @@ public sealed record SteamImportJobSnapshot
     public Guid? StorageLocationId { get; init; }
     public bool IncludePackageScript { get; init; }
     public string? IconUrl { get; init; }
+
+    /// <summary>Which build to import; the current release when null.</summary>
+    public SteamBuildChoice? Build { get; init; }
 
     public SteamImportStage Stage { get; init; }
 
@@ -101,7 +149,8 @@ public static class SteamImportJobServiceExtensions
         this SteamImportJobService jobs,
         IEnumerable<Api.SteamOwnedGame> games,
         Guid? storageLocationId,
-        bool includePackageScript)
+        bool includePackageScript,
+        IReadOnlyDictionary<uint, SteamBuildChoice>? builds = null)
     {
         var queued = 0;
         var skipped = new List<string>();
@@ -116,7 +165,8 @@ public static class SteamImportJobServiceExtensions
                     game.Username,
                     storageLocationId is { } id && id != Guid.Empty ? id : null,
                     includePackageScript,
-                    game.IconUrl));
+                    game.IconUrl,
+                    builds?.GetValueOrDefault(game.AppId) is { IsLatest: false } build ? build : null));
 
                 queued++;
             }

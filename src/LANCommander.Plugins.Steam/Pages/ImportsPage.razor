@@ -17,7 +17,7 @@
                 <Flex Vertical Gap="Gap.None">
                     <Typography Strong>@context.Title</Typography>
                     <Typography Secondary Small>
-                        @(context.BuildId is { Length: > 0 } build ? $"Build {build} · " : "")@context.Username@(context.IncludePackageScript ? " · package script" : "") · queued <LocalTime Value="context.CreatedOn.UtcDateTime" />
+                        @(context.Build is { IsLatest: false } choice ? $"{choice.Describe()} · " : "")@(context.BuildId is { Length: > 0 } build ? $"Build {build} · " : "")@context.Username@(context.IncludePackageScript ? " · package script" : "") · queued <LocalTime Value="context.CreatedOn.UtcDateTime" />
                     </Typography>
                 </Flex>
             </TemplateColumn>

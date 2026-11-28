@@ -13,8 +13,11 @@ public sealed record SteamContent(string ContentDirectory, string BuildId);
 /// <summary>Brings a game's files up to date from Steam.</summary>
 public interface ISteamContentUpdater
 {
-    /// <summary>Where a game kept up to date by a package script is downloaded to.</summary>
-    string PackageDirectory(uint appId);
+    /// <summary>
+    /// Where a game kept up to date by a package script is downloaded to; a directory for each
+    /// branch, so following one never has to switch an install between them.
+    /// </summary>
+    string PackageDirectory(uint appId, string? branch = null);
 
     /// <summary>
     /// Downloads or updates a game in <paramref name="directory"/>, returning where its files are.
@@ -25,6 +28,23 @@ public interface ISteamContentUpdater
         string? username,
         string directory,
         bool validate,
+        IProgress<SteamAppDownloadProgress>? progress,
+        CancellationToken cancellationToken,
+        ILogger? output = null,
+        string? branch = null,
+        string? branchPassword = null);
+
+    /// <summary>
+    /// Downloads each depot at the manifest given into <paramref name="directory"/>, returning where
+    /// the files are. The build is called <paramref name="version"/>, since Steam does not say.
+    /// </summary>
+    /// <exception cref="SteamAppDownloadException">SteamCMD failed.</exception>
+    Task<SteamContent> DownloadManifestsAsync(
+        uint appId,
+        string? username,
+        IReadOnlyDictionary<uint, ulong> manifests,
+        string version,
+        string directory,
         IProgress<SteamAppDownloadProgress>? progress,
         CancellationToken cancellationToken,
         ILogger? output = null);
@@ -53,8 +73,20 @@ public sealed class SteamContentUpdater(
     private const string ContentDirectoryName = "content";
     private const string StateDirectoryName = "state";
 
-    public string PackageDirectory(uint appId)
-        => Path.Combine(settings.WorkDirectory, "Packages", appId.ToString(CultureInfo.InvariantCulture));
+    public string PackageDirectory(uint appId, string? branch = null)
+    {
+        var id = appId.ToString(CultureInfo.InvariantCulture);
+
+        if (!string.IsNullOrWhiteSpace(branch) && !string.Equals(branch, SteamBranch.Public, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!SteamAppDownloader.IsValidBranch(branch))
+                throw new ArgumentException("Invalid branch", nameof(branch));
+
+            id = $"{id}-{branch}";
+        }
+
+        return Path.Combine(settings.WorkDirectory, "Packages", id);
+    }
 
     public async Task<SteamContent> UpdateAsync(
         uint appId,
@@ -63,7 +95,9 @@ public sealed class SteamContentUpdater(
         bool validate,
         IProgress<SteamAppDownloadProgress>? progress,
         CancellationToken cancellationToken,
-        ILogger? output = null)
+        ILogger? output = null,
+        string? branch = null,
+        string? branchPassword = null)
     {
         var log = output ?? logger;
 
@@ -80,7 +114,7 @@ public sealed class SteamContentUpdater(
         var path = steamCmd.Find()
                    ?? throw new SteamAppDownloadException("SteamCMD could not be found. Install it, or set its path, under Steam on the Accounts tab.");
 
-        log.LogInformation("Downloading Steam app {AppId} as {Username} into {Directory}", appId, username ?? "anonymous", content);
+        log.LogInformation("Downloading Steam app {AppId} ({Branch}) as {Username} into {Directory}", appId, branch ?? SteamBranch.Public, username ?? "anonymous", content);
 
         try
         {
@@ -93,7 +127,9 @@ public sealed class SteamContentUpdater(
                 validate,
                 progress,
                 log,
-                cancellationToken);
+                cancellationToken,
+                branch,
+                branchPassword);
 
             return new SteamContent(content, result.BuildId);
         }
@@ -109,5 +145,45 @@ public sealed class SteamContentUpdater(
                 Directory.Move(inside, state);
             }
         }
+    }
+
+    public async Task<SteamContent> DownloadManifestsAsync(
+        uint appId,
+        string? username,
+        IReadOnlyDictionary<uint, ulong> manifests,
+        string version,
+        string directory,
+        IProgress<SteamAppDownloadProgress>? progress,
+        CancellationToken cancellationToken,
+        ILogger? output = null)
+    {
+        var log = output ?? logger;
+        var content = Path.Combine(directory, ContentDirectoryName);
+
+        // Files from another build would be mixed in with these
+        if (Directory.Exists(content))
+            Directory.Delete(content, recursive: true);
+
+        var path = steamCmd.Find()
+                   ?? throw new SteamAppDownloadException("SteamCMD could not be found. Install it, or set its path, under Steam on the Accounts tab.");
+
+        log.LogInformation(
+            "Downloading Steam app {AppId} at manifests {Manifests} as {Username} into {Directory}",
+            appId,
+            string.Join(", ", manifests.Select(manifest => $"{manifest.Key}:{manifest.Value}")),
+            username ?? "anonymous",
+            content);
+
+        await SteamDepotDownloader.DownloadAsync(
+            path,
+            appId,
+            manifests.Select(manifest => new SteamDepotManifest(manifest.Key, manifest.Value)).ToList(),
+            content,
+            username,
+            progress,
+            log,
+            cancellationToken);
+
+        return new SteamContent(content, version);
     }
 }

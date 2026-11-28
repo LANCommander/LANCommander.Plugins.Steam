@@ -1,3 +1,4 @@
+using LANCommander.Plugins.Steam.Jobs;
 using LANCommander.Plugins.Steam.Api;
 using LANCommander.Plugins.Steam.Storage;
 using LANCommander.Steam.Models;
@@ -281,6 +282,24 @@ public class SteamLibraryServiceTests : IDisposable
         public Task<IReadOnlyList<uint>> GetOwnedAppIdsAsync(string username, CancellationToken cancellationToken)
             => Failure is not null ? Task.FromException<IReadOnlyList<uint>>(Failure) : Task.FromResult<IReadOnlyList<uint>>(Owned.ToList());
 
+        public int BuildReads { get; private set; }
+
+        public Task<SteamAppBuilds?> GetBuildsAsync(uint appId, CancellationToken cancellationToken)
+        {
+            BuildReads++;
+
+            return Task.FromResult<SteamAppBuilds?>(new SteamAppBuilds(
+                appId,
+                [
+                    new SteamBranch("public", "2000", null, DateTimeOffset.FromUnixTimeSeconds(1_700_000_000), false, 5_000_000_000),
+                    new SteamBranch("previous_version", "1200", "The previous version", DateTimeOffset.FromUnixTimeSeconds(1_600_000_000), false, 4_000_000_000),
+                    new SteamBranch("beta", "2100", null, DateTimeOffset.FromUnixTimeSeconds(1_710_000_000), true, null),
+                ],
+                [
+                    new SteamDepot(appId + 1, "Content", new Dictionary<string, string> { ["public"] = "111", ["previous_version"] = "222" }),
+                ]));
+        }
+
         public Task<IReadOnlyList<SteamAppSummary>> GetAppInfoAsync(string username, IReadOnlyCollection<uint> appIds, IProgress<int>? progress, CancellationToken cancellationToken)
         {
             Requested.Add(appIds.ToList());
@@ -369,4 +388,116 @@ public class SteamCmdAccountLockTests
     [InlineData("+quit", null)]
     public void TheAccountIsReadFromTheCommandLine(string arguments, string? expected)
         => Assert.Equal(expected, SteamCmdAccountLock.AccountIn(arguments));
+}
+
+public class SteamBuildTests : IDisposable
+{
+    private readonly TempDirectory _directory = new();
+
+    public void Dispose() => _directory.Dispose();
+
+    [Fact]
+    public void AppInfoGivesTheBranchesAndTheManifestOfEachWindowsDepot()
+    {
+        var builds = Assert.Single(SteamCmdLibraryReader.ParseBuilds("""
+            AppID : 413150, change number : 27000000/0, last change : Sun Nov 15 03:23:06 2026
+            "413150"
+            {
+            	"depots"
+            	{
+            		"229002" { "config" { "oslist" "windows" } "depotfromapp" "228980" "sharedinstall" "1" }
+            		"413151"
+            		{
+            			"name" "Stardew Valley Content"
+            			"config" { "oslist" "windows" }
+            			"manifests"
+            			{
+            				"public" { "gid" "4278718763097142923" "size" "691846347" }
+            				"legacy_1.5.6" { "gid" "5609262347030774375" "size" "650810621" }
+            			}
+            		}
+            		"413152" { "config" { "oslist" "macos" } "manifests" { "public" { "gid" "1" "size" "2" } } }
+            		"branches"
+            		{
+            			"legacy_1.5.6" { "buildid" "8043676" "description" "The legacy 1.5.6 version" "timeupdated" "1710783857" }
+            			"public" { "buildid" "16826371" "timeupdated" "1734826775" }
+            			"beta" { "buildid" "16900000" "pwdrequired" "1" "timeupdated" "1734900000" }
+            		}
+            	}
+            }
+            """));
+
+        Assert.Equal(413150u, builds.AppId);
+
+        // The current release first, then the newest
+        Assert.Equal(["public", "beta", "legacy_1.5.6"], builds.Branches.Select(branch => branch.Name).ToArray());
+
+        var legacy = builds.Branches[2];
+
+        Assert.Equal("8043676", legacy.BuildId);
+        Assert.Equal("The legacy 1.5.6 version", legacy.Description);
+        Assert.Equal(650810621, legacy.Size);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1710783857), legacy.UpdatedOn);
+        Assert.False(legacy.PasswordRequired);
+        Assert.True(builds.Branches[1].PasswordRequired);
+
+        // The redistributable shared from another app and the Mac depot are not downloaded
+        var depot = Assert.Single(builds.Depots);
+
+        Assert.Equal(413151u, depot.Id);
+        Assert.Equal("Stardew Valley Content", depot.Name);
+        Assert.Equal("5609262347030774375", depot.Manifests["legacy_1.5.6"]);
+    }
+
+    [Fact]
+    public void DepotsAreMergedIntoOneDirectory()
+    {
+        var first = Path.Combine(_directory.Path, "depot_1");
+        var second = Path.Combine(_directory.Path, "depot_2");
+        var destination = Path.Combine(_directory.Path, "content");
+
+        Directory.CreateDirectory(Path.Combine(first, "bin"));
+        Directory.CreateDirectory(Path.Combine(second, "data", "empty"));
+        File.WriteAllText(Path.Combine(first, "bin", "game.exe"), "exe");
+        File.WriteAllText(Path.Combine(first, "shared.txt"), "first");
+        File.WriteAllText(Path.Combine(second, "shared.txt"), "second");
+
+        SteamDepotDownloader.MoveContents(first, destination);
+        SteamDepotDownloader.MoveContents(second, destination);
+
+        Assert.Equal("exe", File.ReadAllText(Path.Combine(destination, "bin", "game.exe")));
+        Assert.Equal("second", File.ReadAllText(Path.Combine(destination, "shared.txt")));
+        Assert.True(Directory.Exists(Path.Combine(destination, "data", "empty")));
+        Assert.False(Directory.Exists(first));
+        Assert.False(Directory.Exists(second));
+    }
+
+    [Theory]
+    [InlineData("previous_version", true)]
+    [InlineData("legacy_1.5.6", true)]
+    [InlineData("beta -betapassword x", false)]
+    [InlineData("x\"", false)]
+    public void OnlyPlainBranchNamesAreGivenToSteamCmd(string branch, bool valid)
+        => Assert.Equal(valid, SteamAppDownloader.IsValidBranch(branch));
+
+    [Fact]
+    public void ABuildChoiceIsQueuedWithItsImport()
+    {
+        var jobs = new SteamImportJobService(_directory.PluginPaths, NullLogger<SteamImportJobService>.Instance);
+        var build = new SteamBuildChoice { Branch = "previous_version", Version = "1200" };
+
+        jobs.EnqueueAll(
+            [new SteamOwnedGame(620, "Portal 2", "someone", null, null), new SteamOwnedGame(220, "Half-Life 2", "someone", null, null)],
+            null,
+            includePackageScript: false,
+            new Dictionary<uint, SteamBuildChoice> { [620] = build, [220] = SteamBuildChoice.Latest });
+
+        Assert.Equal(build, jobs.Jobs.Single(job => job.AppId == 620).Build);
+        Assert.Null(jobs.Jobs.Single(job => job.AppId == 220).Build);
+
+        // Kept across a restart, so a retry imports the same build
+        var reloaded = new SteamImportJobService(_directory.PluginPaths, NullLogger<SteamImportJobService>.Instance);
+
+        Assert.Equal("previous_version", reloaded.Jobs.Single(job => job.AppId == 620).Build?.Branch);
+    }
 }

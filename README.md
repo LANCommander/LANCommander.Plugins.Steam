@@ -8,6 +8,7 @@ Feature highlights:
 - Added scripting cmdlets. Adds PowerShell cmdlets for scripting to integrate directly with SteamCMD, including `Install-SteamContent`, `Connect-SteamCmd`, and `Search-SteamGames`. Useful for automatic packaging scripts.
 - Steam store media grabber. Provides automatic searching of media from the Steam store including covers, backgrounds, logos, grids, screenshots, trailers, and manuals.
 - Importing games. Authenticate Steam accounts and import games directly into LANCommander.
+- Importing a specific build. Pick any branch the developer publishes on Steam (an earlier version, a beta), or pin each depot to an exact manifest for a build no branch is at any more.
 
 ## Layout
 
@@ -23,7 +24,9 @@ Feature highlights:
 - The cmdlets are available only to server-executed scripts.
 - One SteamCMD install is shared by the whole server. Two sessions or more at once (an import and a library read) are fine, but SteamCMD can stall with more, so leave **Concurrent imports** at 1 unless you know it copes.
 - Imported game files come directly from Steam, which usually still need Steam (and the account that owns them) to run. The plugin does not remove Steam's DRM.
-- Only the Windows build is imported. DLC, workshop content and beta branches are not.
+- Only the Windows build is imported. DLC and workshop content are not.
+- Steam lists only the build each branch is at now. An older build needs its depot manifest ids, e.g. from SteamDB, and the account must own the game. A build pinned to manifests gets no package script, since updating it would replace it.
+- A branch password is kept in the plugin's import history, and in the package script of a game that follows the branch.
 - A package script's account must still be signed in to SteamCMD when the script runs; a Steam Guard prompt fails the run until the account is signed in again on the Accounts tab.
 - The server makes a new archive each time a package script returns files. The script returns none when the build has not changed, which the server logs as a package script that produced nothing.
 

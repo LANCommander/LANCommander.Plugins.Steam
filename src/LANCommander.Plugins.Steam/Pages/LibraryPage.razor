@@ -13,7 +13,7 @@
 <PageContent>
     <SteamSectionNav Current="@SteamRoutes.Library" />
 
-    <SteamLibraryBrowser @ref="_browser" @bind-Selected="_selected" ReadyChanged="ready => _ready = ready">
+    <SteamLibraryBrowser @ref="_browser" @bind-Selected="_selected" Builds="_builds" ReadyChanged="ready => _ready = ready">
         <Footer>
             <Flex Align="Align.Center" Gap="Gap.Medium" Wrap>
                 <Select TValue="Guid" Items="_storageItems" @bind-Value="_storageLocationId" aria-label="Storage location" Style="width: 260px" />
@@ -31,6 +31,7 @@
 @code {
     SteamLibraryBrowser? _browser;
     IList<SteamOwnedGame> _selected = new List<SteamOwnedGame>();
+    readonly Dictionary<uint, SteamBuildChoice> _builds = [];
     List<SelectItem<Guid>> _storageItems = [];
     Guid _storageLocationId = Guid.Empty;
     bool _includePackageScript;
@@ -67,7 +68,11 @@
 
     void ImportSelected()
     {
-        var (queued, skipped) = Jobs.EnqueueAll(_selected, _storageLocationId, _includePackageScript);
+        var (queued, skipped) = Jobs.EnqueueAll(_selected, _storageLocationId, _includePackageScript, _builds);
+
+        // The builds picked were for these imports; a later one starts at the current release again
+        foreach (var game in _selected)
+            _builds.Remove(game.AppId);
 
         _selected = new List<SteamOwnedGame>();
 

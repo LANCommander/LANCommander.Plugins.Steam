@@ -1,0 +1,200 @@
+@* Picks which build of a game to import: the current release, another branch the developer offers
+   on Steam, or each depot at an exact manifest for a build no branch is at any more. *@
+@inherits Dialog<SteamBuildDialogOptions, SteamBuildChoice>
+@using LANCommander.Steam.Services
+@inject SteamLibraryService Library
+
+@if (_loading)
+{
+    <Flex Align="Align.Center" Gap="Gap.Medium">
+        <Spin Loading />
+        <Typography Secondary>Reading the game's builds from Steam</Typography>
+    </Flex>
+}
+else if (_error is not null)
+{
+    <Alert Warning Title="The builds could not be read">@_error</Alert>
+}
+else if (_builds is null || _builds.Branches.Count == 0)
+{
+    <Alert Info>Steam lists no builds for this game, so only the current release can be imported.</Alert>
+}
+else
+{
+    <Form Model="this">
+        <FormItem Label="Branch" Help="The builds the developer offers on Steam, such as an earlier version or a beta.">
+            <Select TValue="string" Items="_branchItems" Value="_branch" ValueChanged="BranchChanged" aria-label="Branch" />
+        </FormItem>
+
+        @if (Branch is { Description: { } description })
+        {
+            <Typography Secondary Small>@description</Typography>
+        }
+
+        @if (Branch is { PasswordRequired: true } && !Pinned)
+        {
+            <FormItem Label="Branch password" Required Help="The developer gives it out; Steam won't download the branch without it.">
+                <PasswordInput @bind-Value="_password" Immediate />
+            </FormItem>
+        }
+
+        @if (_builds.Depots.Count > 0)
+        {
+            <Collapse>
+                <Panel Header="Exact depot manifests" Open="_pinning" OpenChanged="open => _pinning = open">
+                    <Flex Vertical Gap="Gap.Small">
+                        <Typography Secondary Small>
+                            Steam only offers the builds its branches are at. For any other build, enter the manifest of each depot as SteamDB lists them; a depot left empty isn't downloaded. A build pinned like this gets no package script.
+                        </Typography>
+
+                        @foreach (var depot in _builds.Depots)
+                        {
+                            <FormItem Label="@(depot.Name is { } name ? $"{name} ({depot.Id})" : $"Depot {depot.Id}")">
+                                <TextInput Value="@_manifests.GetValueOrDefault(depot.Id)" ValueChanged="value => ManifestChanged(depot.Id, value)" Immediate Placeholder="Manifest id" aria-label="@($"Manifest of depot {depot.Id}")" />
+                            </FormItem>
+                        }
+
+                        @if (Pinned)
+                        {
+                            <FormItem Label="Version" Required Help="What to call the build, since Steam doesn't say: e.g. 1.5.4, or its Steam build id.">
+                                <TextInput @bind-Value="_version" Immediate Placeholder="e.g. 1.5.4" />
+                            </FormItem>
+                        }
+
+                        @if (InvalidManifest is { } invalid)
+                        {
+                            <Typography Danger Small>The manifest of depot @invalid isn't a manifest id; they are numbers.</Typography>
+                        }
+                    </Flex>
+                </Panel>
+            </Collapse>
+        }
+    </Form>
+}
+
+@code {
+    SteamAppBuilds? _builds;
+    List<SelectItem<string>> _branchItems = [];
+    readonly Dictionary<uint, string?> _manifests = [];
+
+    string _branch = SteamBranch.Public;
+    string? _password;
+    string? _version;
+    string? _error;
+    bool _loading = true;
+    bool _pinning;
+
+    SteamBranch? Branch => _builds?.Branches.FirstOrDefault(branch => branch.Name == _branch);
+
+    /// <summary>Whether any depot's manifest was changed from the branch's, which pins the build to them.</summary>
+    bool Pinned => _builds is not null
+                   && _builds.Depots.Any(depot => !String.Equals(
+                       _manifests.GetValueOrDefault(depot.Id)?.Trim() ?? "",
+                       depot.Manifests.GetValueOrDefault(_branch) ?? "",
+                       StringComparison.Ordinal));
+
+    uint? InvalidManifest => _manifests
+        .Where(manifest => !String.IsNullOrWhiteSpace(manifest.Value) && !ulong.TryParse(manifest.Value.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out _))
+        .Select(manifest => (uint?)manifest.Key)
+        .FirstOrDefault();
+
+    Dictionary<uint, ulong> PinnedManifests => _manifests
+        .Where(manifest => ulong.TryParse(manifest.Value?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out _))
+        .ToDictionary(manifest => manifest.Key, manifest => ulong.Parse(manifest.Value!.Trim(), CultureInfo.InvariantCulture));
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            _builds = await Library.GetBuildsAsync(Options.AppId);
+        }
+        catch (Exception exception)
+        {
+            _error = exception.Message;
+        }
+
+        _loading = false;
+
+        if (_builds is null)
+            return;
+
+        _branchItems = _builds.Branches
+            .Select(branch => new SelectItem<string>(branch.Name, Label(branch), Icon: branch.PasswordRequired ? IconType.LockSimple : IconType.None))
+            .ToList();
+
+        var current = Options.Current ?? SteamBuildChoice.Latest;
+
+        if (current.SteamBranch is { } chosen && _builds.Branches.Any(branch => branch.Name == chosen))
+        {
+            _branch = chosen;
+            _password = current.BranchPassword;
+        }
+
+        FillManifests();
+
+        if (current.IsPinned)
+        {
+            _pinning = true;
+            _version = current.Version;
+
+            foreach (var depot in _builds.Depots)
+                _manifests[depot.Id] = current.Manifests!.TryGetValue(depot.Id, out var manifest) ? manifest.ToString(CultureInfo.InvariantCulture) : null;
+        }
+    }
+
+    static string Label(SteamBranch branch)
+    {
+        var parts = new List<string> { branch.IsPublic ? "Current release" : branch.Name };
+
+        if (branch.BuildId is { } build)
+            parts.Add($"build {build}");
+
+        if (branch.UpdatedOn is { } updated)
+            parts.Add(updated.ToLocalTime().ToString("d", CultureInfo.CurrentCulture));
+
+        if (branch.Size is { } size)
+            parts.Add(SteamFormat.Bytes(size));
+
+        return String.Join(" · ", parts);
+    }
+
+    void BranchChanged(string? branch)
+    {
+        _branch = String.IsNullOrEmpty(branch) ? SteamBranch.Public : branch;
+        _password = null;
+
+        FillManifests();
+    }
+
+    // Starts each depot at the branch's manifest, so only what is changed pins the build
+    void FillManifests()
+    {
+        foreach (var depot in _builds?.Depots ?? [])
+            _manifests[depot.Id] = depot.Manifests.GetValueOrDefault(_branch);
+    }
+
+    void ManifestChanged(uint depot, string? value) => _manifests[depot] = value;
+
+    protected override bool CanConfirm
+        => !_loading
+           && (_builds is null
+               || (Pinned
+                   ? InvalidManifest is null && PinnedManifests.Count > 0 && !String.IsNullOrWhiteSpace(_version)
+                   : Branch is not { PasswordRequired: true } || (!String.IsNullOrWhiteSpace(_password) && SteamAppDownloader.IsValidBranchPassword(_password.Trim()))));
+
+    protected override Task<bool> OnOkAsync()
+    {
+        if (!CanConfirm)
+            return Task.FromResult(false);
+
+        Result = _builds is null
+            ? SteamBuildChoice.Latest
+            : Pinned
+                ? new SteamBuildChoice { Manifests = PinnedManifests, Version = _version!.Trim() }
+                : Branch is { IsPublic: false } branch
+                    ? new SteamBuildChoice { Branch = branch.Name, BranchPassword = branch.PasswordRequired ? _password?.Trim() : null, Version = branch.BuildId }
+                    : SteamBuildChoice.Latest;
+
+        return Task.FromResult(true);
+    }
+}

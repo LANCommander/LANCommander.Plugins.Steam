@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using LANCommander.Steam.Services;
 
 namespace LANCommander.Plugins.Steam.Packaging;
 
@@ -10,13 +11,27 @@ public static partial class PackageScript
 
     /// <param name="appId">The game's Steam app id, used when the game's custom field is gone.</param>
     /// <param name="username">The SteamCMD profile to download with, or null for the anonymous account.</param>
-    public static string Compose(uint appId, string? username)
+    /// <param name="branch">The branch to follow, or null for the current release.</param>
+    /// <param name="branchPassword">The branch's password, when it has one.</param>
+    public static string Compose(uint appId, string? username, string? branch = null, string? branchPassword = null)
     {
         if (username is not null && !Username().IsMatch(username))
             throw new ArgumentException("Invalid username", nameof(username));
 
+        if (!string.IsNullOrWhiteSpace(branch) && !SteamAppDownloader.IsValidBranch(branch))
+            throw new ArgumentException("Invalid branch", nameof(branch));
+
+        if (!string.IsNullOrEmpty(branchPassword) && !SteamAppDownloader.IsValidBranchPassword(branchPassword))
+            throw new ArgumentException("Invalid branch password", nameof(branchPassword));
+
         var id = appId.ToString(CultureInfo.InvariantCulture);
         var account = string.IsNullOrWhiteSpace(username) ? string.Empty : $" -Username '{username}'";
+
+        // Neither can hold a quote, so neither needs escaping
+        if (!string.IsNullOrWhiteSpace(branch) && !string.Equals(branch, SteamBranch.Public, StringComparison.OrdinalIgnoreCase))
+            account += string.IsNullOrEmpty(branchPassword)
+                ? $" -Branch '{branch}'"
+                : $" -Branch '{branch}' -BranchPassword '{branchPassword}'";
 
         return $$"""
             # Added by the LANCommander Steam plugin when the game was imported.

@@ -190,6 +190,26 @@ public class ManifestTests
     }
 
     [Fact]
+    public void ThePackageScriptFollowsABranch()
+    {
+        var script = PackageScript.Compose(620, "someone", "previous_version");
+
+        Parser.ParseInput(script, out _, out var errors);
+
+        Assert.Empty(errors);
+        Assert.Contains("-Username 'someone' -Branch 'previous_version'", script);
+        Assert.DoesNotContain("BranchPassword", script);
+        Assert.DoesNotContain("-Branch", PackageScript.Compose(620, "someone", "public"));
+    }
+
+    [Theory]
+    [InlineData("x'; Remove-Item C:\\ -Recurse; '", null)]
+    [InlineData("beta", "pass'word")]
+    [InlineData("beta", "pass word")]
+    public void ThePackageScriptRefusesABranchThatCouldBreakOutOfIt(string branch, string? password)
+        => Assert.Throws<ArgumentException>(() => PackageScript.Compose(620, "someone", branch, password));
+
+    [Fact]
     public void ThePackageScriptRefusesAUsernameThatCouldBreakOutOfIt()
         => Assert.Throws<ArgumentException>(() => PackageScript.Compose(620, "x'; Remove-Item C:\\ -Recurse; '"));
 }
@@ -342,6 +362,80 @@ public class ImportExecutorTests : IDisposable
         Assert.Contains("no Windows version", exception.Message);
     }
 
+    [Fact]
+    public async Task ABranchIsDownloadedAndItsPackageScriptFollowsIt()
+    {
+        var settings = new SteamSettingsStore(_directory.PluginPaths);
+        string? script = null;
+
+        var importer = new RecordingImporter
+        {
+            Inspect = path =>
+            {
+                using var package = ZipFile.OpenRead(path);
+                using var reader = new StreamReader(package.GetEntry(ManifestHelper.ManifestFilename)!.Open());
+
+                var manifest = ManifestHelper.Deserialize<Sdk.Game>(reader.ReadToEnd());
+
+                using var scriptReader = new StreamReader(package.GetEntry($"Scripts/{manifest.Scripts.Single().Id}")!.Open());
+
+                script = scriptReader.ReadToEnd();
+            },
+        };
+
+        var updater = new FakeUpdater(_directory.Path);
+        var build = new SteamBuildChoice { Branch = "previous_version", BranchPassword = "secret", Version = "1200" };
+
+        await Executor(settings, updater, importer).ExecuteAsync(Job(includePackageScript: true, build), new RecordingReporter(), CancellationToken.None);
+
+        Assert.Equal("previous_version", updater.Branch);
+        Assert.Equal("secret", updater.BranchPassword);
+
+        // Kept apart from the current release's download, so neither has to switch branch
+        Assert.Equal(updater.PackageDirectory(620, "previous_version"), updater.Directory);
+        Assert.Contains("-Branch 'previous_version' -BranchPassword 'secret'", script);
+    }
+
+    [Fact]
+    public async Task ABuildPinnedToManifestsIsDownloadedByDepotAndGetsNoPackageScript()
+    {
+        var settings = new SteamSettingsStore(_directory.PluginPaths);
+        var scripts = -1;
+        string? version = null;
+
+        var importer = new RecordingImporter
+        {
+            Inspect = path =>
+            {
+                using var package = ZipFile.OpenRead(path);
+                using var reader = new StreamReader(package.GetEntry(ManifestHelper.ManifestFilename)!.Open());
+
+                var manifest = ManifestHelper.Deserialize<Sdk.Game>(reader.ReadToEnd());
+
+                scripts = manifest.Scripts.Count;
+                version = manifest.Archives.Single().Version;
+            },
+        };
+
+        var updater = new FakeUpdater(_directory.Path);
+        var reporter = new RecordingReporter();
+        var build = new SteamBuildChoice { Manifests = new() { [621] = 1234567890123UL }, Version = "1.0.4" };
+
+        var outcome = await Executor(settings, updater, importer, imports: new SteamImportMapStore(_directory.PluginPaths))
+            .ExecuteAsync(Job(includePackageScript: true, build), reporter, CancellationToken.None);
+
+        Assert.Equal(1234567890123UL, updater.Manifests![621]);
+        Assert.Null(updater.Branch);
+        Assert.Equal("1.0.4", outcome.Version);
+        Assert.Equal("1.0.4", version);
+        Assert.Equal(0, scripts);
+        Assert.Contains(reporter.Warnings, warning => warning.Contains("no package script"));
+
+        // Downloaded for this import alone, and gone afterwards
+        Assert.StartsWith(settings.WorkDirectory, updater.Directory);
+        Assert.False(Directory.Exists(updater.Directory));
+    }
+
     private SteamImportExecutor Executor(
         SteamSettingsStore settings,
         ISteamContentUpdater updater,
@@ -381,8 +475,9 @@ public class ImportExecutorTests : IDisposable
             NullLogger<SteamImportExecutor>.Instance);
     }
 
-    private static SteamImportJobSnapshot Job(bool includePackageScript) => new()
+    private static SteamImportJobSnapshot Job(bool includePackageScript, SteamBuildChoice? build = null) => new()
     {
+        Build = build,
         Id = Guid.NewGuid(),
         AppId = 620,
         Title = "Portal 2",
@@ -396,9 +491,35 @@ public class ImportExecutorTests : IDisposable
     {
         public string? Directory { get; private set; }
 
-        public string PackageDirectory(uint appId) => Path.Combine(root, "packages", appId.ToString());
+        public string? Branch { get; private set; }
+        public string? BranchPassword { get; private set; }
+        public IReadOnlyDictionary<uint, ulong>? Manifests { get; private set; }
 
-        public Task<SteamContent> UpdateAsync(uint appId, string? username, string directory, bool validate, IProgress<SteamAppDownloadProgress>? progress, CancellationToken cancellationToken, ILogger? output = null)
+        public string PackageDirectory(uint appId, string? branch = null)
+            => Path.Combine(root, "packages", branch is null ? appId.ToString() : $"{appId}-{branch}");
+
+        public Task<SteamContent> DownloadManifestsAsync(uint appId, string? username, IReadOnlyDictionary<uint, ulong> manifests, string version, string directory, IProgress<SteamAppDownloadProgress>? progress, CancellationToken cancellationToken, ILogger? output = null)
+        {
+            Manifests = manifests;
+
+            var content = Write(directory);
+
+            return Task.FromResult(new SteamContent(content, version));
+        }
+
+        public Task<SteamContent> UpdateAsync(uint appId, string? username, string directory, bool validate, IProgress<SteamAppDownloadProgress>? progress, CancellationToken cancellationToken, ILogger? output = null, string? branch = null, string? branchPassword = null)
+        {
+            Branch = branch;
+            BranchPassword = branchPassword;
+
+            var content = Write(directory);
+
+            progress?.Report(new SteamAppDownloadProgress(0.5, 50, 100, "downloading"));
+
+            return Task.FromResult(new SteamContent(content, "1234"));
+        }
+
+        private string Write(string directory)
         {
             Directory = directory;
 
@@ -409,9 +530,7 @@ public class ImportExecutorTests : IDisposable
             File.WriteAllText(Path.Combine(content, "game.dat"), "data");
             File.WriteAllText(Path.Combine(content, "bin", "game.exe"), "exe");
 
-            progress?.Report(new SteamAppDownloadProgress(0.5, 50, 100, "downloading"));
-
-            return Task.FromResult(new SteamContent(content, "1234"));
+            return content;
         }
     }
 

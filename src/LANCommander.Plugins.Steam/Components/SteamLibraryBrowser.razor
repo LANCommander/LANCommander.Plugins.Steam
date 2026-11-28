@@ -6,6 +6,7 @@
 @inject SteamImportMapStore Imported
 @inject SteamCmdLocator SteamCmd
 @inject NotificationService Notifications
+@inject DialogService Dialogs
 
 @if (!_initialized)
 {
@@ -88,6 +89,14 @@ else
                         <Typography Secondary>@SteamFormat.Bytes(size)</Typography>
                     }
                 </BoundColumn>
+                <TemplateColumn TItem="SteamOwnedGame" Title="Build" Width="@(Compact ? "130px" : "160px")">
+                    @{
+                        var build = Builds.GetValueOrDefault(context.AppId);
+                    }
+                    <Button Small Icon="IconType.GitBranch" Primary="@(build is { IsLatest: false })" OnClick="() => ChooseBuildAsync(context)" title="Choose which build to import">
+                        @(build?.Describe() ?? "Latest")
+                    </Button>
+                </TemplateColumn>
                 <TemplateColumn TItem="SteamOwnedGame" Title="Status" Width="170px">
                     @if (ActiveJob(context.AppId) is { } job)
                     {
@@ -114,6 +123,12 @@ else
     /// <summary>The games picked.</summary>
     [Parameter] public IList<SteamOwnedGame> Selected { get; set; } = new List<SteamOwnedGame>();
     [Parameter] public EventCallback<IList<SteamOwnedGame>> SelectedChanged { get; set; }
+
+    /// <summary>
+    /// The build picked for each game, by app id; a game not in it is imported at its current
+    /// release. Filled in here as builds are picked.
+    /// </summary>
+    [Parameter] public Dictionary<uint, SteamBuildChoice> Builds { get; set; } = [];
 
     /// <summary>Controls shown in a row below the table, such as the import button, spread across it.</summary>
     [Parameter] public RenderFragment? Footer { get; set; }
@@ -196,6 +211,30 @@ else
         Selected = selected.ToList();
 
         await SelectedChanged.InvokeAsync(Selected);
+    }
+
+    /// <summary>Asks which build of a game to import, and picks the game when it is not the current release.</summary>
+    async Task ChooseBuildAsync(SteamOwnedGame game)
+    {
+        var build = await Dialogs.OpenAsync<SteamBuildDialog, SteamBuildDialogOptions, SteamBuildChoice>(
+            $"Build of {game.Name}",
+            new SteamBuildDialogOptions(game.AppId, game.Name, Builds.GetValueOrDefault(game.AppId)),
+            new DialogSettings { OkText = "Use this build" });
+
+        if (build is null)
+            return;
+
+        if (build.IsLatest)
+        {
+            Builds.Remove(game.AppId);
+        }
+        else
+        {
+            Builds[game.AppId] = build;
+
+            if (CanImport(game) && !Selected.Any(selected => selected.AppId == game.AppId))
+                await SelectionChangedAsync([.. Selected, game]);
+        }
     }
 
     async Task LoadAsync()

@@ -18,6 +18,10 @@ public interface ISteamLibrarySource
         IReadOnlyCollection<uint> appIds,
         IProgress<int>? progress,
         CancellationToken cancellationToken);
+
+    /// <summary>The branches and Windows depots of an app, or null when Steam has no info for it.</summary>
+    /// <exception cref="SteamLibraryReadException">SteamCMD could not be run.</exception>
+    Task<SteamAppBuilds?> GetBuildsAsync(uint appId, CancellationToken cancellationToken);
 }
 
 /// <summary>Reads libraries with the SteamCMD the plugin finds.</summary>
@@ -32,6 +36,9 @@ public sealed class SteamCmdLibrarySource(SteamCmdLocator locator, ILogger<Steam
         IProgress<int>? progress,
         CancellationToken cancellationToken)
         => SteamCmdLibraryReader.GetAppInfoAsync(Path(), username, appIds, progress, logger: logger, cancellationToken: cancellationToken);
+
+    public Task<SteamAppBuilds?> GetBuildsAsync(uint appId, CancellationToken cancellationToken)
+        => SteamCmdLibraryReader.GetBuildsAsync(Path(), appId, logger, cancellationToken);
 
     private string Path()
         => locator.Find() ?? throw new SteamLibraryReadException("SteamCMD could not be found. Install it, or set its path, under Steam on the Accounts tab.");
@@ -87,6 +94,11 @@ public sealed class SteamLibraryService : IDisposable
 
     /// <summary>An app's info older than this is read again with its library.</summary>
     internal static readonly TimeSpan AppLifetime = TimeSpan.FromDays(7);
+
+    /// <summary>How long an app's builds are kept, for the build picker to open quickly the second time.</summary>
+    internal static readonly TimeSpan BuildsLifetime = TimeSpan.FromMinutes(10);
+
+    private readonly ConcurrentDictionary<uint, (DateTimeOffset ReadOn, SteamAppBuilds? Builds)> _builds = new();
 
     private readonly SteamPluginPaths _paths;
     private readonly ISteamCmdProfileStore _profiles;
@@ -146,6 +158,23 @@ public sealed class SteamLibraryService : IDisposable
             .DistinctBy(game => game.AppId)
             .OrderBy(game => game.Name, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
+    }
+
+    /// <summary>
+    /// The builds of an app that can be imported: its branches and Windows depots, read from Steam
+    /// unless they were a few minutes ago. Null when Steam has no info for the app.
+    /// </summary>
+    /// <exception cref="SteamLibraryReadException">SteamCMD could not be run.</exception>
+    public async Task<SteamAppBuilds?> GetBuildsAsync(uint appId, CancellationToken cancellationToken = default)
+    {
+        if (_builds.TryGetValue(appId, out var cached) && DateTimeOffset.UtcNow - cached.ReadOn < BuildsLifetime)
+            return cached.Builds;
+
+        var builds = await _source.GetBuildsAsync(appId, cancellationToken);
+
+        _builds[appId] = (DateTimeOffset.UtcNow, builds);
+
+        return builds;
     }
 
     /// <summary>Where reading stands for one account, or each when <paramref name="username"/> is null.</summary>

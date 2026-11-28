@@ -48,6 +48,35 @@ public sealed record SteamAppSummary(
         : $"https://media.steampowered.com/steamcommunity/public/images/apps/{AppId}/{IconHash}.jpg";
 }
 
+/// <summary>A branch of an app on Steam: a build the developer has published under a name.</summary>
+/// <param name="Name">The branch, e.g. <c>public</c> for the current release or <c>previous_version</c>.</param>
+/// <param name="BuildId">The build the branch is at.</param>
+/// <param name="Description">What the developer says the branch is, if anything.</param>
+/// <param name="UpdatedOn">When the branch got the build it is at.</param>
+/// <param name="PasswordRequired">Whether downloading the branch needs its password.</param>
+/// <param name="Size">The installed size of its Windows files, if Steam says.</param>
+public sealed record SteamBranch(
+    string Name,
+    string? BuildId,
+    string? Description,
+    DateTimeOffset? UpdatedOn,
+    bool PasswordRequired,
+    long? Size)
+{
+    public const string Public = "public";
+
+    public bool IsPublic => string.Equals(Name, Public, StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>A depot of an app's Windows files, and the manifest each branch has it at.</summary>
+/// <param name="Id">The depot.</param>
+/// <param name="Name">What the developer calls it, if anything.</param>
+/// <param name="Manifests">The manifest id of the depot on each branch Steam says, by branch.</param>
+public sealed record SteamDepot(uint Id, string? Name, IReadOnlyDictionary<string, string> Manifests);
+
+/// <summary>The builds of an app that can be downloaded: its branches, and its Windows depots.</summary>
+public sealed record SteamAppBuilds(uint AppId, IReadOnlyList<SteamBranch> Branches, IReadOnlyList<SteamDepot> Depots);
+
 /// <summary>Raised when SteamCMD could not read an account's library, with SteamCMD's reason where it gave one.</summary>
 public sealed class SteamLibraryReadException(string message) : Exception(message);
 
@@ -132,6 +161,27 @@ public static partial class SteamCmdLibraryReader
             cancellationToken);
 
         return ParseAppInfo(output).OrderBy(summary => summary.AppId).ToList();
+    }
+
+    /// <summary>
+    /// The branches and Windows depots of an app, from its app info, read anonymously. Null when
+    /// Steam has no info for it.
+    /// </summary>
+    public static async Task<SteamAppBuilds?> GetBuildsAsync(
+        string steamCmdPath,
+        uint appId,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default)
+    {
+        var (output, _) = await RunAsync(
+            steamCmdPath,
+            "anonymous",
+            ["+app_info_print", appId.ToString(CultureInfo.InvariantCulture)],
+            logger,
+            null,
+            cancellationToken);
+
+        return ParseBuilds(output).FirstOrDefault(builds => builds.AppId == appId);
     }
 
     /// <summary>
@@ -314,25 +364,86 @@ public static partial class SteamCmdLibraryReader
         return summaries;
     }
 
+    /// <summary>Reads the branches and Windows depots out of <c>app_info_print</c> output.</summary>
+    internal static IReadOnlyList<SteamAppBuilds> ParseBuilds(string output)
+    {
+        var apps = new List<SteamAppBuilds>();
+
+        foreach (var (id, text) in Sections(output, AppHeader()))
+        {
+            if (Vdf.ParseBlock(text) is not { } block)
+                continue;
+
+            var depots = block.Node.Child("depots");
+
+            var branches = (depots?.Child("branches")?.Children() ?? [])
+                .Select(branch => new SteamBranch(
+                    branch.Key,
+                    branch.Node.Value("buildid"),
+                    Trimmed(branch.Node.Value("description")),
+                    // When the branch got its build; timeupdated also changes with its description
+                    long.TryParse(branch.Node.Value("timebuildupdated") ?? branch.Node.Value("timeupdated"), NumberStyles.None, CultureInfo.InvariantCulture, out var updated)
+                        ? DateTimeOffset.FromUnixTimeSeconds(updated)
+                        : null,
+                    branch.Node.Value("pwdrequired") == "1",
+                    WindowsSize(depots, branch.Key)))
+                // The current release first, then the newest build; build ids only go up
+                .OrderByDescending(branch => branch.IsPublic)
+                .ThenByDescending(branch => long.TryParse(branch.BuildId, NumberStyles.None, CultureInfo.InvariantCulture, out var build) ? build : 0)
+                .ToList();
+
+            var windows = WindowsDepots(depots)
+                .Select(depot => new SteamDepot(
+                    depot.Id,
+                    Trimmed(depot.Node.Value("name")),
+                    (depot.Node.Child("manifests")?.Children() ?? [])
+                        .Where(manifest => !string.IsNullOrWhiteSpace(manifest.Node.Value("gid")))
+                        .ToDictionary(manifest => manifest.Key, manifest => manifest.Node.Value("gid")!, StringComparer.OrdinalIgnoreCase)))
+                .ToList();
+
+            apps.Add(new SteamAppBuilds(id, branches, windows));
+        }
+
+        return apps;
+    }
+
+    /// <summary>What the app's Windows files come to installed on a branch, if Steam lists their depots.</summary>
+    internal static long? WindowsSize(VdfNode? depots, string branch = SteamBranch.Public)
+    {
+        long total = 0;
+        var any = false;
+
+        foreach (var depot in WindowsDepots(depots))
+        {
+            if (long.TryParse(depot.Node.Child("manifests")?.Child(branch)?.Value("size"), NumberStyles.None, CultureInfo.InvariantCulture, out var size))
+            {
+                total += size;
+                any = true;
+            }
+        }
+
+        return any ? total : null;
+    }
+
     /// <summary>
-    /// What the app's Windows files come to installed: its depots for Windows or every platform, in
-    /// English or no particular language, leaving out DLC, depots shared from other apps, and the
-    /// 32-bit copy of a game that has a 64-bit one.
+    /// The depots a Windows install of the app downloads: for Windows or every platform, in English
+    /// or no particular language, leaving out DLC, depots shared from other apps, and the 32-bit
+    /// copy of a game that has a 64-bit one.
     /// </summary>
-    internal static long? WindowsSize(VdfNode? depots)
+    private static List<(uint Id, VdfNode Node)> WindowsDepots(VdfNode? depots)
     {
         if (depots is null)
-            return null;
+            return [];
 
         var candidates = depots.Children()
-            .Where(depot => uint.TryParse(depot.Key, NumberStyles.None, CultureInfo.InvariantCulture, out _))
-            .Select(depot => depot.Node)
-            .Where(depot => depot.Value("dlcappid") is null
-                            && depot.Value("depotfromapp") is null
-                            && depot.Value("sharedinstall") != "1")
+            .Select(depot => (Id: uint.TryParse(depot.Key, NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : 0, depot.Node))
+            .Where(depot => depot.Id != 0)
+            .Where(depot => depot.Node.Value("dlcappid") is null
+                            && depot.Node.Value("depotfromapp") is null
+                            && depot.Node.Value("sharedinstall") != "1")
             .Where(depot =>
             {
-                var config = depot.Child("config");
+                var config = depot.Node.Child("config");
                 var os = config?.Value("oslist");
                 var language = config?.Value("language");
 
@@ -342,25 +453,12 @@ public static partial class SteamCmdLibraryReader
             })
             .ToList();
 
-        var has64 = candidates.Any(depot => depot.Path("config", "osarch") == "64");
+        var has64 = candidates.Any(depot => depot.Node.Path("config", "osarch") == "64");
 
-        long total = 0;
-        var any = false;
-
-        foreach (var depot in candidates)
-        {
-            if (has64 && depot.Path("config", "osarch") == "32")
-                continue;
-
-            if (long.TryParse(depot.Path("manifests", "public", "size"), NumberStyles.None, CultureInfo.InvariantCulture, out var size))
-            {
-                total += size;
-                any = true;
-            }
-        }
-
-        return any ? total : null;
+        return candidates.Where(depot => !(has64 && depot.Node.Path("config", "osarch") == "32")).ToList();
     }
+
+    private static string? Trimmed(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     /// <summary>Splits output into the text after each header line, by the id the header names.</summary>
     private static IEnumerable<(uint Id, string Text)> Sections(string output, Regex header)

@@ -93,6 +93,49 @@ public class ImportPageTests : BunitContext
     }
 
     [Fact]
+    public async Task ABuildPickedForAGameIsQueuedWithIt()
+    {
+        InstallSteamCmd();
+        await SignInAsync("someone");
+
+        // The page, and somewhere for its dialogs to open, as the server's layout has
+        var page = Render(builder =>
+        {
+            builder.OpenComponent<LANCommander.Server.UI.Controls.ComponentHost>(0);
+            builder.CloseComponent();
+            builder.OpenComponent<LibraryPage>(1);
+            builder.CloseComponent();
+        });
+
+        page.WaitForAssertion(() => Assert.Contains("Portal 2", page.Markup), TimeSpan.FromSeconds(5));
+
+        // Portal 2 is the second game, after Half-Life 2
+        BuildButtons(page)[1].Click();
+
+        page.WaitForAssertion(() => Assert.Contains("Previous_version", page.Markup, StringComparison.OrdinalIgnoreCase), TimeSpan.FromSeconds(5));
+
+        await page.InvokeAsync(() => page.FindComponents<LANCommander.Server.UI.Controls.Select<string>>()
+            .Single(select => select.Instance.Items?.Any(item => item.Value == "previous_version") == true)
+            .Instance.ValueChanged.InvokeAsync("previous_version"));
+
+        page.FindAll(".lc-dialog button").First(button => button.TextContent.Trim() == "Use this build").Click();
+
+        page.WaitForAssertion(() => Assert.Equal("previous_version", BuildButtons(page)[1].TextContent.Trim()));
+
+        // Picking a build picks the game too
+        page.FindAll("button").First(button => button.TextContent.Trim() == "Import 1 game").Click();
+
+        var job = Assert.Single(Services.GetRequiredService<SteamImportJobService>().Jobs);
+
+        Assert.Equal(620u, job.AppId);
+        Assert.Equal("previous_version", job.Build?.Branch);
+        Assert.Equal("1200", job.Build?.Version);
+    }
+
+    private static List<AngleSharp.Dom.IElement> BuildButtons(IRenderedComponent<Microsoft.AspNetCore.Components.IComponent> page)
+        => page.FindAll("button[title='Choose which build to import']").ToList();
+
+    [Fact]
     public void TheSettingsPageSavesTheImportSettings()
     {
         var page = Render<SettingsPage>();

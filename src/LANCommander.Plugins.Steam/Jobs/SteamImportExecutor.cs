@@ -33,6 +33,11 @@ public interface ISteamImportExecutor
 /// A game imported before is updated with a new version rather than added again: the plugin
 /// remembers which game each app became, and failing that, finds the game by its Steam id.
 /// </para>
+/// <para>
+/// A branch is downloaded with SteamCMD's <c>app_update -beta</c>, and its package script follows
+/// the branch. A build pinned by depot manifests is downloaded depot by depot, and gets no package
+/// script, since updating it would undo the pin.
+/// </para>
 /// </remarks>
 public sealed class SteamImportExecutor(
     SteamLibraryClient store,
@@ -54,8 +59,10 @@ public sealed class SteamImportExecutor(
         CancellationToken cancellationToken)
     {
         var options = settings.Current;
+        var build = job.Build ?? SteamBuildChoice.Latest;
+        var packageScript = job.IncludePackageScript && !build.IsPinned;
         var work = Path.Combine(settings.WorkDirectory, job.Id.ToString("N"));
-        var download = job.IncludePackageScript ? updater.PackageDirectory(job.AppId) : Path.Combine(work, "download");
+        var download = packageScript ? updater.PackageDirectory(job.AppId, build.SteamBranch) : Path.Combine(work, "download");
         var package = Path.Combine(work, "package.lcx");
         var warnings = new List<string>();
         var succeeded = false;
@@ -82,17 +89,33 @@ public sealed class SteamImportExecutor(
             var gameId = await PreviousGameAsync(job.AppId, cancellationToken);
             var links = await RedistributablesAsync(options.Redistributables, Warn, cancellationToken);
 
+            if (job.IncludePackageScript && build.IsPinned)
+                Warn("A build pinned to depot manifests gets no package script, since updating it from Steam would replace it with the latest build.");
+
             // Download
             reporter.Stage(SteamImportStage.Downloading, "Downloading with SteamCMD");
 
-            var content = await updater.UpdateAsync(
-                job.AppId,
-                job.Username,
-                download,
-                validate: false,
-                new SynchronousProgress<SteamAppDownloadProgress>(update =>
-                    reporter.Progress(update.BytesCompleted, update.BytesTotal, Describe(update))),
-                cancellationToken);
+            var downloadProgress = new SynchronousProgress<SteamAppDownloadProgress>(update =>
+                reporter.Progress(update.BytesCompleted, update.BytesTotal, Describe(update)));
+
+            var content = build.IsPinned
+                ? await updater.DownloadManifestsAsync(
+                    job.AppId,
+                    job.Username,
+                    build.Manifests!,
+                    string.IsNullOrWhiteSpace(build.Version) ? "Custom" : build.Version.Trim(),
+                    download,
+                    downloadProgress,
+                    cancellationToken)
+                : await updater.UpdateAsync(
+                    job.AppId,
+                    job.Username,
+                    download,
+                    validate: false,
+                    downloadProgress,
+                    cancellationToken,
+                    branch: build.SteamBranch,
+                    branchPassword: build.SteamBranch is null ? null : build.BranchPassword);
 
             reporter.Build(content.BuildId);
 
@@ -114,8 +137,8 @@ public sealed class SteamImportExecutor(
 
             reporter.Stage(SteamImportStage.Packaging, "Building package");
 
-            var scripts = job.IncludePackageScript
-                ? [PackageScriptFor(id, job)]
+            var scripts = packageScript
+                ? [PackageScriptFor(id, job, build)]
                 : new List<LcxScript>();
 
             await LcxWriter.WriteAsync(
@@ -134,7 +157,7 @@ public sealed class SteamImportExecutor(
 
             // A download only this import needed is in the package now; free the space before the
             // server copies the archive out of it.
-            if (!job.IncludePackageScript && !options.KeepWorkFiles)
+            if (!packageScript && !options.KeepWorkFiles)
                 DeleteDirectory(download);
 
             // Import
@@ -165,7 +188,7 @@ public sealed class SteamImportExecutor(
         }
     }
 
-    private static LcxScript PackageScriptFor(Guid gameId, SteamImportJobSnapshot job)
+    private static LcxScript PackageScriptFor(Guid gameId, SteamImportJobSnapshot job, SteamBuildChoice build)
         => new(
             new Sdk.Script
             {
@@ -173,11 +196,17 @@ public sealed class SteamImportExecutor(
                 Id = SteamGameManifest.StableId(gameId, "package-script"),
                 Type = ScriptType.Package,
                 Name = PackageScript.Name,
-                Description = $"Packages the latest Steam build of app {job.AppId}.",
+                Description = build.SteamBranch is { } branch
+                    ? $"Packages the latest Steam build of app {job.AppId} on its {branch} branch."
+                    : $"Packages the latest Steam build of app {job.AppId}.",
                 RequiresAdmin = false,
                 Platforms = RuntimePlatform.Windows,
             },
-            PackageScript.Compose(job.AppId, string.IsNullOrWhiteSpace(job.Username) ? null : job.Username));
+            PackageScript.Compose(
+                job.AppId,
+                string.IsNullOrWhiteSpace(job.Username) ? null : job.Username,
+                build.SteamBranch,
+                build.SteamBranch is null ? null : build.BranchPassword));
 
     private async Task<SteamAppDetails?> DetailsAsync(uint appId, Action<string> warn, CancellationToken cancellationToken)
     {

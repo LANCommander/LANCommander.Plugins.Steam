@@ -52,6 +52,8 @@ public static partial class SteamAppDownloader
     /// <param name="progress">Receives progress.</param>
     /// <param name="logger">Receives SteamCMD's output.</param>
     /// <param name="cancellationToken">Stops SteamCMD.</param>
+    /// <param name="branch">The branch to download, or null for the current release.</param>
+    /// <param name="branchPassword">The branch's password, when it has one.</param>
     /// <exception cref="SteamAppDownloadException">SteamCMD failed.</exception>
     public static async Task<SteamAppDownloadResult> DownloadAsync(
         string steamCmdPath,
@@ -62,10 +64,18 @@ public static partial class SteamAppDownloader
         bool validate = false,
         IProgress<SteamAppDownloadProgress>? progress = null,
         ILogger? logger = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? branch = null,
+        string? branchPassword = null)
     {
         if (!string.IsNullOrWhiteSpace(username) && !Username().IsMatch(username))
             throw new ArgumentException("Invalid username", nameof(username));
+
+        if (!string.IsNullOrWhiteSpace(branch) && !IsValidBranch(branch))
+            throw new ArgumentException("Invalid branch", nameof(branch));
+
+        if (!string.IsNullOrEmpty(branchPassword) && !IsValidBranchPassword(branchPassword))
+            throw new ArgumentException("Branch passwords can't contain spaces or quotes", nameof(branchPassword));
 
         if (string.IsNullOrWhiteSpace(steamCmdPath) || !File.Exists(steamCmdPath))
             throw new SteamAppDownloadException("SteamCMD could not be found. Install it, or set its path, under Steam on the Accounts tab.");
@@ -99,6 +109,18 @@ public static partial class SteamAppDownloader
         start.ArgumentList.Add(string.IsNullOrWhiteSpace(username) ? "anonymous" : username);
         start.ArgumentList.Add("+app_update");
         start.ArgumentList.Add(appId.ToString(CultureInfo.InvariantCulture));
+
+        if (!string.IsNullOrWhiteSpace(branch) && !string.Equals(branch, SteamBranch.Public, StringComparison.OrdinalIgnoreCase))
+        {
+            start.ArgumentList.Add("-beta");
+            start.ArgumentList.Add(branch);
+
+            if (!string.IsNullOrEmpty(branchPassword))
+            {
+                start.ArgumentList.Add("-betapassword");
+                start.ArgumentList.Add(branchPassword);
+            }
+        }
 
         if (validate)
             start.ArgumentList.Add("validate");
@@ -164,6 +186,12 @@ public static partial class SteamAppDownloader
             : $"SteamCMD could not download app {appId} (exit code {process.ExitCode}). Check the server log for its output.");
     }
 
+    /// <summary>Whether a branch name is one SteamCMD can be given safely.</summary>
+    public static bool IsValidBranch(string branch) => Branch().IsMatch(branch);
+
+    /// <summary>Whether a branch password is one SteamCMD can be given safely.</summary>
+    public static bool IsValidBranchPassword(string password) => BranchPassword().IsMatch(password);
+
     /// <summary>The build of an app installed in a directory, from SteamCMD's manifest, or null.</summary>
     public static string? ReadBuildId(string installDirectory, uint appId)
     {
@@ -199,6 +227,12 @@ public static partial class SteamAppDownloader
     {
         if (line.Contains("No subscription", StringComparison.OrdinalIgnoreCase))
             return "the account does not own it.";
+
+        if (line.Contains("Invalid beta", StringComparison.OrdinalIgnoreCase) || line.Contains("beta password", StringComparison.OrdinalIgnoreCase))
+            return "Steam did not accept the branch or its password.";
+
+        if (DepotFailed().Match(line) is { Success: true } depot)
+            return depot.Groups[1].Value.Trim();
 
         if (line.Contains("Cached credentials not found", StringComparison.OrdinalIgnoreCase)
             || line.Contains("password:", StringComparison.OrdinalIgnoreCase)
@@ -248,8 +282,17 @@ public static partial class SteamAppDownloader
     [GeneratedRegex(@"^[a-zA-Z0-9_]+$")]
     private static partial Regex Username();
 
+    [GeneratedRegex(@"^[A-Za-z0-9_.\-]{1,64}$")]
+    private static partial Regex Branch();
+
+    [GeneratedRegex(@"^[^\s""']{1,128}$")]
+    private static partial Regex BranchPassword();
+
     [GeneratedRegex(@"Update state \(0x[0-9a-fA-F]+\)\s*(?<state>[^,]+),\s*progress:\s*[\d.]+\s*\((?<done>\d+)\s*/\s*(?<total>\d+)\)", RegexOptions.IgnoreCase)]
     private static partial Regex Progress();
+
+    [GeneratedRegex(@"Depot download failed\s*:\s*(.+)$", RegexOptions.IgnoreCase)]
+    private static partial Regex DepotFailed();
 
     [GeneratedRegex(@"ERROR!\s*(.+)$")]
     private static partial Regex Error();

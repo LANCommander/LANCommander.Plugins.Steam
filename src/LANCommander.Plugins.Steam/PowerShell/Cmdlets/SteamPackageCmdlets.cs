@@ -24,6 +24,12 @@ public class UpdateSteamPackageCmdlet : SteamCmdlet
     [Parameter(Mandatory = false, HelpMessage = "The SteamCMD profile to download with. If omitted, the anonymous account is used.")]
     public string? Username { get; set; }
 
+    [Parameter(Mandatory = false, HelpMessage = "The branch to follow, such as previous_version. If omitted, the current release is.")]
+    public string? Branch { get; set; }
+
+    [Parameter(Mandatory = false, HelpMessage = "The branch's password, when it has one.")]
+    public string? BranchPassword { get; set; }
+
     [Parameter(Mandatory = false, HelpMessage = "The build the game's latest archive holds. Nothing is returned when Steam has no newer one.")]
     public string? CurrentVersion { get; set; }
 
@@ -39,7 +45,7 @@ public class UpdateSteamPackageCmdlet : SteamCmdlet
     protected override async Task ProcessRecordAsync(CancellationToken cancellationToken)
     {
         var updater = SteamScriptServices.Get<ISteamContentUpdater>();
-        var directory = string.IsNullOrWhiteSpace(Directory) ? updater.PackageDirectory(AppId) : Directory;
+        var directory = string.IsNullOrWhiteSpace(Directory) ? updater.PackageDirectory(AppId, Branch) : Directory;
 
         SteamContent content;
 
@@ -56,9 +62,11 @@ public class UpdateSteamPackageCmdlet : SteamCmdlet
                         PercentComplete = update.Fraction is { } fraction ? (int)(fraction * 100) : -1,
                     })),
                 cancellationToken,
-                HostLogger<SteamContentUpdater>());
+                HostLogger<SteamContentUpdater>(),
+                Branch,
+                BranchPassword);
         }
-        catch (Exception exception) when (exception is SteamAppDownloadException or IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is SteamAppDownloadException or IOException or UnauthorizedAccessException or ArgumentException)
         {
             WriteError(exception, "UpdateSteamPackageError", AppId);
 
