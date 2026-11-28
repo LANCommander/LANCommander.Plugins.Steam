@@ -94,4 +94,32 @@
   <!-- dotnet pack makes the package the server's Plugins page installs -->
   <Import Project="..\..\build\PluginPackage.targets" />
 
+  <!--
+    The package's release notes, which the server shows after it updates the plugin: the section of
+    CHANGELOG.md headed with this version, or the Unreleased one for a version with none.
+  -->
+  <PropertyGroup>
+    <ChangelogFile>$(MSBuildThisFileDirectory)..\..\CHANGELOG.md</ChangelogFile>
+  </PropertyGroup>
+
+  <Target Name="SetPackageReleaseNotes" BeforeTargets="GenerateNuspec" Condition="Exists('$(ChangelogFile)')">
+    <PropertyGroup>
+      <_Changelog>$([System.IO.File]::ReadAllText('$(ChangelogFile)').Replace('%0D', ''))</_Changelog>
+      <_ReleaseSection>(?ms)\A.*?^## +{0}[ \t]*\n(.*?)(?=^## |\z).*</_ReleaseSection>
+      <_VersionSection>$([System.String]::Format('$(_ReleaseSection)', $([System.Text.RegularExpressions.Regex]::Escape('$(PackageVersion)'))))</_VersionSection>
+      <_UnreleasedSection>$([System.String]::Format('$(_ReleaseSection)', 'Unreleased'))</_UnreleasedSection>
+    </PropertyGroup>
+
+    <PropertyGroup Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('$(_Changelog)', '$(_VersionSection)'))">
+      <PackageReleaseNotes>$([System.Text.RegularExpressions.Regex]::Replace('$(_Changelog)', '$(_VersionSection)', '$1').Trim())</PackageReleaseNotes>
+    </PropertyGroup>
+
+    <PropertyGroup Condition="'$(PackageReleaseNotes)' == '' And $([System.Text.RegularExpressions.Regex]::IsMatch('$(_Changelog)', '$(_UnreleasedSection)'))">
+      <PackageReleaseNotes>$([System.Text.RegularExpressions.Regex]::Replace('$(_Changelog)', '$(_UnreleasedSection)', '$1').Trim())</PackageReleaseNotes>
+    </PropertyGroup>
+
+    <Warning Condition="'$(PackageReleaseNotes)' == ''" Text="CHANGELOG.md has no section for $(PackageVersion), nor an Unreleased one, so the package has no release notes." />
+    <Message Importance="high" Condition="'$(PackageReleaseNotes)' != ''" Text="$(PackageId) $(PackageVersion) release notes from CHANGELOG.md" />
+  </Target>
+
 </Project>

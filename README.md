@@ -18,6 +18,7 @@ Feature highlights:
 | `src/LANCommander.Plugins.Steam` | The server plugin: settings and profile storage, the Accounts page, the library import (queue, worker, packaging and pages), the cmdlets, and the media source. |
 | `tests/` | xunit and bUnit tests, including loading the built plugin the way the server does and running the cmdlets in the SDK's script runspace. |
 | `docs/Cmdlets.md` | Reference for the cmdlets. |
+| `CHANGELOG.md` | What changed in each release. The section for the version being packed becomes the package's release notes, which the server shows after updating the plugin. |
 
 ## Limitations
 
