@@ -32,6 +32,12 @@ public sealed class SteamPluginPaths(string root)
     /// <summary>Where the plugin installs SteamCMD when asked to.</summary>
     public string SteamCmd => Path.Combine(Root, "SteamCMD");
 
+    /// <summary>
+    /// The home directory SteamCMD runs with on Linux, where it keeps its saved sign-ins; kept with
+    /// the plugin's data so a replaced container still has them.
+    /// </summary>
+    public string SteamCmdHome => Path.Combine(Root, "SteamCMD", "home");
+
     /// <summary>Default scratch space for downloads and packages.</summary>
     public string DefaultWork => Path.Combine(Root, "Work");
 }

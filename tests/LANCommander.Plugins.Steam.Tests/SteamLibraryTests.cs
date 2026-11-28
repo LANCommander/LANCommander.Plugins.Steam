@@ -1,3 +1,4 @@
+using LANCommander.Steam.Enums;
 using LANCommander.Plugins.Steam.Jobs;
 using LANCommander.Plugins.Steam.Api;
 using LANCommander.Plugins.Steam.Storage;
@@ -500,4 +501,74 @@ public class SteamBuildTests : IDisposable
 
         Assert.Equal("previous_version", reloaded.Jobs.Single(job => job.AppId == 620).Build?.Branch);
     }
+}
+
+public class SteamCmdSignInTests
+{
+    [Fact]
+    public void ASignInCountsOnlyOnceSteamHasAcceptedIt()
+    {
+        var signedIn = SteamCmdSignIn.Read("""
+            Loading Steam API...OK
+            Logging in using cached credentials.
+            Logging in user 'someone' [U:1:12345] to Steam Public...OK
+            Waiting for client config...OK
+            Waiting for user info...OK
+            Unloading Steam API...OK
+            """);
+
+        Assert.True(signedIn.Succeeded);
+    }
+
+    [Fact]
+    public void ASignInCountsWhenLinuxWarningsSplitTheLineSayingSo()
+    {
+        // As SteamCMD prints it in LANCommander's Docker image, the password typed at its prompt
+        var signedIn = SteamCmdSignIn.Read("""
+            Loading Steam API...CCompatManager::UpdateInvalidPlatformTracking: ignoring k_nAppIdAll, use YldRebuildInvalidPlatformTracking instead
+            OK
+            Cached credentials not found.
+
+            password:
+            Proceeding with login using username/password.
+            Logging in user 'someone' [U:1:0] to Steam Public...This account is protected by a Steam Guard mobile authenticator.
+            Please confirm the login in the Steam Mobile app on your phone.
+
+            Waiting for confirmation...OK
+            Waiting for client config...OK
+            Waiting for user info...../clientdll/remotestoragefilesynccontext.cpp (956) : Assertion Failed: Failed to write file after download (2)
+
+            ../clientdll/remotestoragefilesynccontext.cpp (956) : Assertion Failed: Failed to write file after download (2)
+
+            ../clientdll/userremotestorage.cpp (4706) : bRet
+            Waiting for compat in post-logon took: 0.118641sOK
+            Unloading Steam API...OK
+            """);
+
+        Assert.True(signedIn.Succeeded);
+        Assert.False(SteamCmdSignIn.Read("Waiting for user info...FAILED (Timeout)\nUnloading Steam API...OK").Succeeded);
+    }
+
+    [Theory]
+    [InlineData("Logging in user 'someone' to Steam Public...\nPlease confirm the login in the Steam Mobile app on your phone.\nTwo-factor code:", SteamCmdStatus.SteamGuardRequired)]
+    [InlineData("Logging in user 'someone' to Steam Public...\nThis computer has not been authenticated for your account using Steam Guard.\nSteam Guard code:", SteamCmdStatus.SteamGuardRequired)]
+    [InlineData("Logging in user 'someone' to Steam Public...FAILED (Two-factor code mismatch)", SteamCmdStatus.SteamGuardRequired)]
+    [InlineData("Logging in user 'someone' to Steam Public...FAILED (Invalid Password)", SteamCmdStatus.InvalidPassword)]
+    [InlineData("Logging in user 'someone' to Steam Public...\nCached credentials not found.\npassword:", SteamCmdStatus.InvalidPassword)]
+    [InlineData("Logging in user 'someone' to Steam Public...\nPlease confirm the login in the Steam Mobile app on your phone.", SteamCmdStatus.SteamGuardRequired)]
+    [InlineData("Logging in user 'someone' to Steam Public...FAILED (Rate Limit Exceeded)", SteamCmdStatus.Error)]
+    [InlineData("Loading Steam API...OK\nUnloading Steam API...OK", SteamCmdStatus.Error)]
+    public void AFailedSignInSaysWhy(string output, SteamCmdStatus status)
+    {
+        // SteamCMD's exit code is 0 for some of these, so only the output tells
+        var result = SteamCmdSignIn.Read(output);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(status, result.Status);
+        Assert.False(string.IsNullOrWhiteSpace(result.Message));
+    }
+
+    [Fact]
+    public void TheLoggedOutputHidesThePassword()
+        => Assert.DoesNotContain("hunter2", SteamCmdSignIn.Tail("Logging in user 'someone' hunter2\nFAILED", secrets: ["hunter2", null]));
 }

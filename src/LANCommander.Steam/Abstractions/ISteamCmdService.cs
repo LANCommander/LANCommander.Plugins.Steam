@@ -1,3 +1,4 @@
+using LANCommander.Steam.Services;
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -48,6 +49,12 @@ public interface ISteamCmdService
     /// Login to Steam with username and optional password
     /// </summary>
     Task<SteamCmdStatus> LoginToSteamAsync(string username, string? password = null);
+
+    /// <summary>
+    /// Signs in to Steam, with a Steam Guard code when Steam asks for one, and checks SteamCMD kept
+    /// the sign-in for later sessions. The result says why when it did not work.
+    /// </summary>
+    Task<SteamCmdSignInResult> SignInAsync(string username, string? password, string? steamGuardCode = null);
 
     /// <summary>
     /// Logout from Steam

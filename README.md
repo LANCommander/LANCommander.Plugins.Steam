@@ -27,6 +27,7 @@ Feature highlights:
 - Only the Windows build is imported. DLC and workshop content are not.
 - Steam lists only the build each branch is at now. An older build needs its depot manifest ids, e.g. from SteamDB, and the account must own the game. A build pinned to manifests gets no package script, since updating it would replace it.
 - A branch password is kept in the plugin's import history, and in the package script of a game that follows the branch.
+- On Linux, including Docker, SteamCMD runs with its home in the plugin's `Data/SteamCMD/home`, where it keeps saved sign-ins, so they survive the container being replaced. To run SteamCMD by hand with the same sign-ins, set `HOME` to that folder first.
 - A package script's account must still be signed in to SteamCMD when the script runs; a Steam Guard prompt fails the run until the account is signed in again on the Accounts tab.
 - The server makes a new archive each time a package script returns files. The script returns none when the build has not changed, which the server logs as a package script that produced nothing.
 

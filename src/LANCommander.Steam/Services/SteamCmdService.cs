@@ -102,7 +102,14 @@ public class SteamCmdService(
             {
                 // Check if we're logged in by trying to get user info
                 var loginResult = await ExecuteSteamCmdCommandAsync($"+login {username} +quit", TimeSpan.FromSeconds(30));
-                return loginResult.Success ? SteamCmdConnectionStatus.Authenticated : SteamCmdConnectionStatus.Unauthenticated;
+
+                // SteamCMD can exit with 0 without having signed in, so what it printed decides
+                var signIn = SteamCmdSignIn.Read(loginResult.Output + loginResult.ErrorOutput);
+
+                if (!signIn.Succeeded)
+                    _logger?.LogInformation("SteamCMD is not signed in as {Username}: {Reason}", username, signIn.Message);
+
+                return signIn.Succeeded ? SteamCmdConnectionStatus.Authenticated : SteamCmdConnectionStatus.Unauthenticated;
             }
 
             return SteamCmdConnectionStatus.NotInstalled;
@@ -221,46 +228,76 @@ public class SteamCmdService(
     }
 
     public async Task<SteamCmdStatus> LoginToSteamAsync(string username, string? password = null)
+        => (await SignInAsync(username, password)).Status;
+
+    public async Task<SteamCmdSignInResult> SignInAsync(string username, string? password, string? steamGuardCode = null)
     {
         try
         {
             if (!IsValidUsername(username))
-                throw new ArgumentException("Invalid username", nameof(username));
-            
-            if (string.IsNullOrWhiteSpace(ExecutablePath))
-            {
-                _logger?.LogError("SteamCMD path is not configured");
-                return SteamCmdStatus.PathNotConfigured;
-            }
+                return new SteamCmdSignInResult(SteamCmdStatus.InvalidUsername, "The username can only have letters, digits and underscores.");
 
-            if (!File.Exists(ExecutablePath))
+            if (string.IsNullOrWhiteSpace(ExecutablePath) || !File.Exists(ExecutablePath))
             {
                 _logger?.LogError("SteamCMD executable not found at configured path: {Path}", ExecutablePath);
-                return SteamCmdStatus.ExecutableNotFound;
+                return new SteamCmdSignInResult(SteamCmdStatus.ExecutableNotFound, "SteamCMD could not be found.");
             }
 
-            var loginCommand = string.IsNullOrWhiteSpace(password) 
-                ? $"+login {username}" 
-                : $"+login {username} {password}";
+            // Given as separate arguments, so a password with spaces or quotes arrives whole
+            List<string> arguments = ["+login", username];
 
-            var result = await ExecuteSteamCmdCommandAsync($"{loginCommand} +quit", TimeSpan.FromSeconds(120));
-
-            if (result.Output.Contains("Invalid Password"))
-                return SteamCmdStatus.InvalidPassword;
-            
-            if (result.Success)
+            if (!string.IsNullOrEmpty(password))
             {
-                _logger?.LogInformation("Successfully logged into Steam as {Username}", username);
-                return SteamCmdStatus.Success;
+                arguments.Add(password);
+
+                if (!string.IsNullOrWhiteSpace(steamGuardCode))
+                    arguments.Add(steamGuardCode.Trim());
             }
 
-            _logger?.LogError("Failed to log into Steam: {Error}", result.ErrorOutput);
-            return SteamCmdStatus.Error;
+            arguments.Add("+quit");
+
+            // Long enough to confirm the sign-in in the Steam mobile app
+            var result = await ExecuteSteamCmdCommandAsync($"+login {username} +quit", TimeSpan.FromSeconds(120), argumentList: arguments);
+            var output = result.Output + result.ErrorOutput;
+            var signIn = SteamCmdSignIn.Read(output);
+
+            if (!signIn.Succeeded)
+            {
+                _logger?.LogWarning(
+                    "SteamCMD could not sign in as {Username} (exit code {ExitCode}): {Reason}\n{Output}",
+                    username,
+                    result.ExitCode,
+                    signIn.Message,
+                    SteamCmdSignIn.Tail(output, secrets: [password, steamGuardCode]));
+
+                return signIn;
+            }
+
+            // Steam took the sign-in; check SteamCMD kept it, which is what every later session uses
+            var check = await ExecuteSteamCmdCommandAsync($"+login {username} +quit", TimeSpan.FromSeconds(60));
+            var checkOutput = check.Output + check.ErrorOutput;
+
+            if (!SteamCmdSignIn.Read(checkOutput).Succeeded)
+            {
+                _logger?.LogWarning(
+                    "SteamCMD signed in as {Username} but did not keep the sign-in; HOME is {Home}\n{Output}",
+                    username,
+                    SteamCmdEnvironment.Home ?? Environment.GetEnvironmentVariable("HOME") ?? "(not set)",
+                    SteamCmdSignIn.Tail(checkOutput));
+
+                return new SteamCmdSignInResult(
+                    SteamCmdStatus.SignInNotKept,
+                    "Steam accepted the sign-in, but SteamCMD didn't keep it for later sessions. Check that the server can write to SteamCMD's folder and its home directory; the server log has SteamCMD's output.");
+            }
+
+            _logger?.LogInformation("Successfully logged into Steam as {Username}", username);
+
+            return signIn;
         }
         catch (Exception ex)
         {
             _logger?.LogError(ex, "Error logging into Steam");
-            return SteamCmdStatus.UnknownError;
+            return new SteamCmdSignInResult(SteamCmdStatus.UnknownError, ex.Message);
         }
     }
 
@@ -565,6 +602,8 @@ public class SteamCmdService(
                 StandardErrorEncoding = Encoding.UTF8
             };
 
+            SteamCmdEnvironment.Apply(processStartInfo);
+
             using var process = new Process { StartInfo = processStartInfo };
             var output = new StringBuilder();
             var error = new StringBuilder();
@@ -759,7 +798,9 @@ public class SteamCmdService(
         }
     }
 
-    private async Task<SteamCmdResult> ExecuteSteamCmdCommandAsync(string arguments, TimeSpan? timeout = null, string? steamCmdPath = null)
+    /// <param name="arguments">The command line; also names the account it signs in as.</param>
+    /// <param name="argumentList">The arguments to pass instead of <paramref name="arguments"/>, each as it is.</param>
+    private async Task<SteamCmdResult> ExecuteSteamCmdCommandAsync(string arguments, TimeSpan? timeout = null, string? steamCmdPath = null, IReadOnlyList<string>? argumentList = null)
     {
         try
         {
@@ -775,7 +816,7 @@ public class SteamCmdService(
             var processStartInfo = new ProcessStartInfo
             {
                 FileName = executablePath,
-                Arguments = arguments,
+                Arguments = argumentList is null ? arguments : "",
                 UseShellExecute = false,
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
@@ -784,6 +825,11 @@ public class SteamCmdService(
                 StandardOutputEncoding = Encoding.UTF8,
                 StandardErrorEncoding = Encoding.UTF8
             };
+
+            foreach (var argument in argumentList ?? [])
+                processStartInfo.ArgumentList.Add(argument);
+
+            SteamCmdEnvironment.Apply(processStartInfo);
 
             using var process = new Process { StartInfo = processStartInfo };
             var output = new StringBuilder();

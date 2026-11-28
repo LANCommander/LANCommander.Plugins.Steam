@@ -58,10 +58,14 @@ public sealed class SteamPlugin : IPlugin
         // Reading the history now, rather than on first use, settles imports a restart cut short
         // before anyone looks at them.
         var jobs = context.Services.GetRequiredService<SteamImportJobService>();
+        var paths = context.Services.GetRequiredService<SteamPluginPaths>();
+
+        // Every SteamCMD session shares one home, and with it the sign-ins SteamCMD saves
+        LANCommander.Steam.Services.SteamCmdEnvironment.Home = paths.SteamCmdHome;
 
         context.Logger.LogInformation(
             "Steam plugin keeps its state in {Root}; SteamCMD is {Path}; {Count} import(s) in history",
-            context.Services.GetRequiredService<SteamPluginPaths>().Root,
+            paths.Root,
             context.Services.GetRequiredService<SteamCmdLocator>().Find() ?? "not found; install it from the Accounts tab",
             jobs.Jobs.Count);
 

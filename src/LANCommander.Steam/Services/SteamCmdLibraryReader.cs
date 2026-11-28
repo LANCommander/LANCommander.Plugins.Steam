@@ -201,6 +201,8 @@ public static partial class SteamCmdLibraryReader
 
         start.ArgumentList.Add("+quit");
 
+        SteamCmdEnvironment.Apply(start);
+
         using var process = new Process { StartInfo = start };
 
         process.Start();
@@ -235,9 +237,9 @@ public static partial class SteamCmdLibraryReader
     {
         try
         {
-            var config = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(steamCmdPath))!, "config", "config.vdf");
+            var config = SteamCmdEnvironment.ConfigFiles(steamCmdPath).FirstOrDefault(File.Exists);
 
-            if (!File.Exists(config))
+            if (config is null)
                 return [];
 
             return ParseRememberedAccounts(File.ReadAllText(config));
@@ -541,6 +543,8 @@ public static partial class SteamCmdLibraryReader
         // One session signed in as an account at a time; see SteamCmdAccountLock
         using var account = await SteamCmdAccountLock.AcquireAsync(username, cancellationToken);
 
+        SteamCmdEnvironment.Apply(start);
+
         using var process = new Process { StartInfo = start };
 
         var output = new StringBuilder();
@@ -587,7 +591,16 @@ public static partial class SteamCmdLibraryReader
         logger?.LogDebug("SteamCMD read {Arguments} for {Username} and exited with {ExitCode}", string.Join(' ', arguments), username, process.ExitCode);
 
         if (username != "anonymous" && error is not null && error.Contains("not signed in", StringComparison.OrdinalIgnoreCase))
+        {
+            logger?.LogWarning(
+                "SteamCMD could not sign in as {Username} with its saved sign-in (exit code {ExitCode}); HOME is {Home}\n{Output}",
+                username,
+                process.ExitCode,
+                SteamCmdEnvironment.Home ?? Environment.GetEnvironmentVariable("HOME") ?? "(not set)",
+                SteamCmdSignIn.Tail(output.ToString()));
+
             throw new SteamLibraryReadException($"SteamCMD could not sign in as {username}: {error}");
+        }
 
         return (output.ToString(), error);
     }

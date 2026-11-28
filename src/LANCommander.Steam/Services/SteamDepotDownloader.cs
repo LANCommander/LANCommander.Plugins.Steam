@@ -90,6 +90,8 @@ public static partial class SteamDepotDownloader
         // One session signed in as an account at a time; see SteamCmdAccountLock
         using var account = await SteamCmdAccountLock.AcquireAsync(username, cancellationToken);
 
+        SteamCmdEnvironment.Apply(start);
+
         using var process = new Process { StartInfo = start };
 
         var completed = new Dictionary<uint, string>();

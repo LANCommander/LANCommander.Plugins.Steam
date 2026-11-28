@@ -130,6 +130,8 @@ public static partial class SteamAppDownloader
         // One session signed in as an account at a time; see SteamCmdAccountLock
         using var account = await SteamCmdAccountLock.AcquireAsync(username, cancellationToken);
 
+        SteamCmdEnvironment.Apply(start);
+
         using var process = new Process { StartInfo = start };
 
         string? error = null;

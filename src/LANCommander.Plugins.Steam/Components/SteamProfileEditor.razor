@@ -22,13 +22,24 @@
                 <FormItem Label="Password" Style="flex-grow: 1">
                     <PasswordInput @bind-Value="_password" />
                 </FormItem>
+                @if (_needsCode)
+                {
+                    <FormItem Label="Steam Guard code" Style="width: 160px">
+                        <TextInput @bind-Value="_steamGuardCode" AutoFocus Placeholder="e.g. 4XK2P" />
+                    </FormItem>
+                }
                 <FormItem>
                     <Button Primary Submit Loading="_processingLogin" Icon="IconType.SignIn">Sign in</Button>
                 </FormItem>
             </Flex>
         </Form>
 
-        <Typography Secondary Small>SteamCMD keeps the sign-in, so this is only needed once. Steam asks the Steam mobile app to confirm it.</Typography>
+        @if (_signInError is not null)
+        {
+            <Alert Warning Style="margin-top: 12px">@_signInError</Alert>
+        }
+
+        <Typography Secondary Small>SteamCMD keeps the sign-in, so this is only needed once. Confirm it in the Steam mobile app, or enter the Steam Guard code Steam asks for.</Typography>
     }
     else if (_connectionStatus == SteamCmdConnectionStatus.Authenticated)
     {
@@ -57,6 +68,9 @@
     bool _processingLogin;
     bool _signedInBefore;
     string? _password = String.Empty;
+    string? _steamGuardCode;
+    string? _signInError;
+    bool _needsCode;
 
     protected override async Task OnInitializedAsync()
     {
@@ -99,7 +113,8 @@
         try
         {
             var steamCmd = SteamCmd.Create();
-            var status = await steamCmd.LoginToSteamAsync(Username, _password);
+            var result = await steamCmd.SignInAsync(Username, _password, _needsCode ? _steamGuardCode : null);
+            var status = result.Status;
 
             progress.Close();
 
@@ -107,6 +122,9 @@
             {
                 _connectionStatus = SteamCmdConnectionStatus.Authenticated;
                 _password = String.Empty;
+                _steamGuardCode = null;
+                _signInError = null;
+                _needsCode = false;
                 _signedInBefore = true;
 
                 // Signing in is what makes a profile worth keeping
@@ -120,6 +138,15 @@
 
                 await StatusChanged.InvokeAsync(true);
                 await SignedIn.InvokeAsync(Username);
+            }
+            else if (result.Message is { } message)
+            {
+                // Steam asks for a code once the password is right; the next attempt sends it
+                _needsCode = _needsCode || status == SteamCmdStatus.SteamGuardRequired;
+                _steamGuardCode = null;
+                _signInError = message;
+
+                Notifications.Error(message);
             }
             else
             {
