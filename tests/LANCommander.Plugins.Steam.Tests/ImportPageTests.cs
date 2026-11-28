@@ -85,7 +85,7 @@ public class ImportPageTests : BunitContext
         {
             Assert.Contains("Portal 2", page.Markup);
             Assert.Contains("4.7 GB", page.Markup);
-            Assert.Contains("Include a package script", page.Markup);
+            Assert.Contains("Create package script", page.Markup);
         }, TimeSpan.FromSeconds(5));
 
         Assert.DoesNotContain("App 620", page.Markup);
