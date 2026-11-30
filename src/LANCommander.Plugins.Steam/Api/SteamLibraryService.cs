@@ -21,7 +21,7 @@ public interface ISteamLibrarySource
 
     /// <summary>The branches and Windows depots of an app, or null when Steam has no info for it.</summary>
     /// <exception cref="SteamLibraryReadException">SteamCMD could not be run.</exception>
-    Task<SteamAppBuilds?> GetBuildsAsync(uint appId, CancellationToken cancellationToken);
+    Task<SteamAppBuilds?> GetBuildsAsync(uint appId, string? username, CancellationToken cancellationToken);
 }
 
 /// <summary>Reads libraries with the SteamCMD the plugin finds.</summary>
@@ -37,8 +37,8 @@ public sealed class SteamCmdLibrarySource(SteamCmdLocator locator, ILogger<Steam
         CancellationToken cancellationToken)
         => SteamCmdLibraryReader.GetAppInfoAsync(Path(), username, appIds, progress, logger: logger, cancellationToken: cancellationToken);
 
-    public Task<SteamAppBuilds?> GetBuildsAsync(uint appId, CancellationToken cancellationToken)
-        => SteamCmdLibraryReader.GetBuildsAsync(Path(), appId, logger, cancellationToken);
+    public Task<SteamAppBuilds?> GetBuildsAsync(uint appId, string? username, CancellationToken cancellationToken)
+        => SteamCmdLibraryReader.GetBuildsAsync(Path(), appId, username, logger, cancellationToken);
 
     private string Path()
         => locator.Find() ?? throw new SteamLibraryReadException("SteamCMD could not be found. Install it, or set its path, under Steam on the Accounts tab.");
@@ -165,12 +165,13 @@ public sealed class SteamLibraryService : IDisposable
     /// unless they were a few minutes ago. Null when Steam has no info for the app.
     /// </summary>
     /// <exception cref="SteamLibraryReadException">SteamCMD could not be run.</exception>
-    public async Task<SteamAppBuilds?> GetBuildsAsync(uint appId, CancellationToken cancellationToken = default)
+    /// <param name="username">The account that owns the app, which Steam gives info an anonymous session is denied.</param>
+    public async Task<SteamAppBuilds?> GetBuildsAsync(uint appId, string? username = null, CancellationToken cancellationToken = default)
     {
         if (_builds.TryGetValue(appId, out var cached) && DateTimeOffset.UtcNow - cached.ReadOn < BuildsLifetime)
             return cached.Builds;
 
-        var builds = await _source.GetBuildsAsync(appId, cancellationToken);
+        var builds = await _source.GetBuildsAsync(appId, username, cancellationToken);
 
         _builds[appId] = (DateTimeOffset.UtcNow, builds);
 

@@ -38,14 +38,17 @@ public static partial class SteamCmdAccountLock
         return new Holder(gate);
     }
 
-    /// <summary>The account a SteamCMD command line signs in as, if any: what follows <c>+login</c>.</summary>
+    /// <summary>
+    /// The account a SteamCMD command line signs in or out as, if any: what follows <c>+login</c>
+    /// or <c>+logout</c>.
+    /// </summary>
     public static string? AccountIn(string arguments)
         => Login().Match(arguments) is { Success: true } match ? match.Groups[1].Value : null;
 
     private static bool IsAnonymous(string? username)
         => string.IsNullOrWhiteSpace(username) || string.Equals(username, "anonymous", StringComparison.OrdinalIgnoreCase);
 
-    [GeneratedRegex(@"\+login\s+""?([^\s""]+)")]
+    [GeneratedRegex(@"\+log(?:in|out)\s+""?([^\s""]+)")]
     private static partial Regex Login();
 
     private sealed class Holder(SemaphoreSlim gate) : IDisposable

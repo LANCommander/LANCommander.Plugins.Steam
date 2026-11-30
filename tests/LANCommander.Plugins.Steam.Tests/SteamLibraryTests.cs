@@ -285,7 +285,7 @@ public class SteamLibraryServiceTests : IDisposable
 
         public int BuildReads { get; private set; }
 
-        public Task<SteamAppBuilds?> GetBuildsAsync(uint appId, CancellationToken cancellationToken)
+        public Task<SteamAppBuilds?> GetBuildsAsync(uint appId, string? username, CancellationToken cancellationToken)
         {
             BuildReads++;
 
@@ -386,6 +386,7 @@ public class SteamCmdAccountLockTests
     [InlineData("+login someone +quit", "someone")]
     [InlineData("+login someone hunter2 +quit", "someone")]
     [InlineData("+@sSteamCmdForcePlatformType windows +login anonymous +app_update 90", "anonymous")]
+    [InlineData("+logout someone +quit", "someone")]
     [InlineData("+quit", null)]
     public void TheAccountIsReadFromTheCommandLine(string arguments, string? expected)
         => Assert.Equal(expected, SteamCmdAccountLock.AccountIn(arguments));

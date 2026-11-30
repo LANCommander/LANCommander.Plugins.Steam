@@ -243,6 +243,14 @@ public class SteamCmdService(
                 return new SteamCmdSignInResult(SteamCmdStatus.ExecutableNotFound, "SteamCMD could not be found.");
             }
 
+            // Caught before Steam asks for a confirmation that would come to nothing
+            if (SteamCmdEnvironment.OwnershipProblem(ExecutablePath) is { } ownership)
+            {
+                _logger?.LogWarning("SteamCMD cannot keep a sign-in: {Problem}", ownership);
+
+                return new SteamCmdSignInResult(SteamCmdStatus.SignInNotKept, ownership);
+            }
+
             // Given as separate arguments, so a password with spaces or quotes arrives whole
             List<string> arguments = ["+login", username];
 
@@ -282,7 +290,7 @@ public class SteamCmdService(
                 _logger?.LogWarning(
                     "SteamCMD signed in as {Username} but did not keep the sign-in; HOME is {Home}\n{Output}",
                     username,
-                    SteamCmdEnvironment.Home ?? Environment.GetEnvironmentVariable("HOME") ?? "(not set)",
+                    SteamCmdEnvironment.Describe(username),
                     SteamCmdSignIn.Tail(checkOutput));
 
                 return new SteamCmdSignInResult(
@@ -602,7 +610,7 @@ public class SteamCmdService(
                 StandardErrorEncoding = Encoding.UTF8
             };
 
-            SteamCmdEnvironment.Apply(processStartInfo);
+            SteamCmdEnvironment.Apply(processStartInfo, SteamCmdAccountLock.AccountIn(arguments));
 
             using var process = new Process { StartInfo = processStartInfo };
             var output = new StringBuilder();
@@ -621,6 +629,8 @@ public class SteamCmdService(
                 Encoding.UTF8,
                 line =>
                 {
+                    line = SteamCmdOutput.Clean(line);
+
                     if (string.IsNullOrEmpty(line))
                         return;
                     output.AppendLine(line);
@@ -635,6 +645,8 @@ public class SteamCmdService(
                 Encoding.UTF8,
                 line =>
                 {
+                    line = SteamCmdOutput.Clean(line);
+
                     if (string.IsNullOrEmpty(line))
                         return;
                     error.AppendLine(line);
@@ -829,7 +841,7 @@ public class SteamCmdService(
             foreach (var argument in argumentList ?? [])
                 processStartInfo.ArgumentList.Add(argument);
 
-            SteamCmdEnvironment.Apply(processStartInfo);
+            SteamCmdEnvironment.Apply(processStartInfo, SteamCmdAccountLock.AccountIn(arguments));
 
             using var process = new Process { StartInfo = processStartInfo };
             var output = new StringBuilder();
@@ -839,7 +851,7 @@ public class SteamCmdService(
             {
                 if (!string.IsNullOrEmpty(e.Data))
                 {
-                    output.AppendLine(e.Data);
+                    output.AppendLine(SteamCmdOutput.Clean(e.Data));
                     _logger?.LogDebug("SteamCMD Output: {Output}", e.Data);
                 }
             };
@@ -848,7 +860,7 @@ public class SteamCmdService(
             {
                 if (!string.IsNullOrEmpty(e.Data))
                 {
-                    error.AppendLine(e.Data);
+                    error.AppendLine(SteamCmdOutput.Clean(e.Data));
                     _logger?.LogDebug("SteamCMD Error: {Error}", e.Data);
                 }
             };

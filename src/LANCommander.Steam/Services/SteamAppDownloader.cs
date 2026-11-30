@@ -130,7 +130,7 @@ public static partial class SteamAppDownloader
         // One session signed in as an account at a time; see SteamCmdAccountLock
         using var account = await SteamCmdAccountLock.AcquireAsync(username, cancellationToken);
 
-        SteamCmdEnvironment.Apply(start);
+        SteamCmdEnvironment.Apply(start, username);
 
         using var process = new Process { StartInfo = start };
 
@@ -266,7 +266,7 @@ public static partial class SteamAppDownloader
                 if (buffer[i] is '\r' or '\n')
                 {
                     if (line.Length > 0)
-                        onLine(line.ToString());
+                        onLine(SteamCmdOutput.Clean(line.ToString()));
 
                     line.Clear();
                 }
@@ -278,7 +278,7 @@ public static partial class SteamAppDownloader
         }
 
         if (line.Length > 0)
-            onLine(line.ToString());
+            onLine(SteamCmdOutput.Clean(line.ToString()));
     }
 
     [GeneratedRegex(@"^[a-zA-Z0-9_]+$")]

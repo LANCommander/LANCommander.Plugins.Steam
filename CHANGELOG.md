@@ -2,6 +2,14 @@
 
 Each release's section is packed into the plugin as its release notes, which the server shows after it updates the plugin and under **Release notes** on the Plugins page.
 
+## 2.2.4
+
+- **Separate sign-in folders for each account.** SteamCMD's cached credentials are now kept in a folder for each account under the plugin's data directory.
+- **Fixed reading libraries on Linux and Docker.** SteamCMD on Linux colours its output, which hid every game's details from the plugin, so libraries came up empty with no progress. The colour codes are now stripped.
+- **Reads the games Steam won't describe anonymously.** Steam denies an anonymous session the details of many games, so they were left out of the library and had no builds to pick from. Those are now read as the account that owns them.
+- **Explains a SteamCMD folder owned by another user.** SteamCMD run as root keeps no sign-in when its folder belongs to another user, as a Docker volume owned by the host's user does. Signing in and reading a library now say so, with the command that fixes it, before Steam asks for a confirmation that would be lost.
+- **Imports survive a dropped download.** When Steam drops the connection while downloading a trailer or image, the download is retried, and media that still fails is left out instead of failing the import. A lost connection is now reported as one rather than as a problem writing the game files.
+
 ## 2.2.3
 
 - **Fixed sign-in for Linux and Docker.** Changed SteamCMD cached credentials to store under the plugin's data directory.

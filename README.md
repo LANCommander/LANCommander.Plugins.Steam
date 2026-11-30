@@ -28,7 +28,8 @@ Feature highlights:
 - Only the Windows build is imported. DLC and workshop content are not.
 - Steam lists only the build each branch is at now. An older build needs its depot manifest ids, e.g. from SteamDB, and the account must own the game. A build pinned to manifests gets no package script, since updating it would replace it.
 - A branch password is kept in the plugin's import history, and in the package script of a game that follows the branch.
-- On Linux, including Docker, SteamCMD runs with its home in the plugin's `Data/SteamCMD/home`, where it keeps saved sign-ins, so they survive the container being replaced. To run SteamCMD by hand with the same sign-ins, set `HOME` to that folder first.
+- On Linux, including Docker, SteamCMD keeps its saved sign-ins in a home of its own for each account, `Data/SteamCMD/home/<username in lowercase>` in the plugin's folder, so they survive the container being replaced. Anonymous sessions use `Data/SteamCMD/home/anonymous`. Each account gets its own home because a SteamCMD session writes its saved sign-ins back when it quits, so one running alongside a sign-in could undo it. To run SteamCMD by hand with an account's sign-in, set `HOME` to that account's folder first.
+- SteamCMD run as root saves nothing, sign-ins included, when its own folder belongs to another user. The LANCommander Docker image runs the server as root, so a SteamCMD folder on a volume owned by the host's user (such as `/app/Data/Steam`) has to be given to root: `chown -R root:root /app/Data/Steam` inside the container. The plugin says so when it signs in.
 - A package script's account must still be signed in to SteamCMD when the script runs; a Steam Guard prompt fails the run until the account is signed in again on the Accounts tab.
 - The server makes a new archive each time a package script returns files. The script returns none when the build has not changed, which the server logs as a package script that produced nothing.
 

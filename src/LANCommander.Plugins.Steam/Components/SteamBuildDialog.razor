@@ -106,7 +106,7 @@ else
     {
         try
         {
-            _builds = await Library.GetBuildsAsync(Options.AppId);
+            _builds = await Library.GetBuildsAsync(Options.AppId, Options.Username);
         }
         catch (Exception exception)
         {

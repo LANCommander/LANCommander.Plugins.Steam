@@ -94,6 +94,8 @@ public sealed class SteamImportWorker(
     {
         SteamImportException => exception.Message,
         HttpRequestException http => $"Steam could not be reached: {http.Message}",
+        // A dropped connection is an IOException too, but nothing to do with the server's disk
+        _ when Api.SteamLibraryClient.IsConnectionFailure(exception) => $"The connection to Steam was lost while downloading: {exception.Message}",
         IOException io => $"Could not write the game files: {io.Message}",
         UnauthorizedAccessException access => $"Could not write the game files: {access.Message}",
         _ => exception.Message,

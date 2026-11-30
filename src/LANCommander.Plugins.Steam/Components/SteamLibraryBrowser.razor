@@ -218,7 +218,7 @@ else
     {
         var build = await Dialogs.OpenAsync<SteamBuildDialog, SteamBuildDialogOptions, SteamBuildChoice>(
             $"Build of {game.Name}",
-            new SteamBuildDialogOptions(game.AppId, game.Name, Builds.GetValueOrDefault(game.AppId)),
+            new SteamBuildDialogOptions(game.AppId, game.Name, Builds.GetValueOrDefault(game.AppId), game.Username),
             new DialogSettings { OkText = "Use this build" });
 
         if (build is null)

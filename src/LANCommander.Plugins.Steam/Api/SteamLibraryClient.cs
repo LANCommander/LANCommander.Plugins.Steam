@@ -32,31 +32,54 @@ public sealed class SteamLibraryClient(HttpClient http)
     /// <c>image/</c>, returning its type; null when there is none. The store answers a missing file
     /// with a redirect to a page, which counts as none.
     /// </summary>
+    /// <remarks>
+    /// A connection that drops part way, as Steam's CDN does now and then with a large trailer, is
+    /// tried again a couple of times, then counts as none, so one piece of media can't fail an import.
+    /// </remarks>
     public async Task<string?> DownloadAsync(string url, string path, string typePrefix, CancellationToken cancellationToken = default)
     {
-        try
+        for (var attempt = 1; ; attempt++)
         {
-            using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            try
+            {
+                using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
 
-            var type = response.Content.Headers.ContentType?.MediaType;
+                var type = response.Content.Headers.ContentType?.MediaType;
 
-            if (!response.IsSuccessStatusCode || type?.StartsWith(typePrefix, StringComparison.OrdinalIgnoreCase) != true)
-                return null;
+                if (!response.IsSuccessStatusCode || type?.StartsWith(typePrefix, StringComparison.OrdinalIgnoreCase) != true)
+                    return null;
 
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
 
-            await using (var source = await response.Content.ReadAsStreamAsync(cancellationToken))
-            await using (var target = File.Create(path))
-                await source.CopyToAsync(target, cancellationToken);
+                await using (var source = await response.Content.ReadAsStreamAsync(cancellationToken))
+                await using (var target = File.Create(path))
+                    await source.CopyToAsync(target, cancellationToken);
 
-            return type;
-        }
-        catch (HttpRequestException)
-        {
-            if (File.Exists(path))
-                File.Delete(path);
+                return type;
+            }
+            catch (Exception exception) when (IsConnectionFailure(exception, cancellationToken))
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
 
-            return null;
+                if (attempt >= DownloadAttempts)
+                    return null;
+
+                await Task.Delay(TimeSpan.FromSeconds(2 * attempt), cancellationToken);
+            }
         }
     }
+
+    /// <summary>How many times a download is tried before it counts as missing.</summary>
+    private const int DownloadAttempts = 3;
+
+    /// <summary>
+    /// Whether the exception is the connection to a website failing, as opposed to anything on the
+    /// server's side such as a full disk. A connection reset part way through a response arrives as
+    /// an <see cref="IOException"/>, not an <see cref="HttpRequestException"/>.
+    /// </summary>
+    public static bool IsConnectionFailure(Exception exception, CancellationToken cancellationToken = default)
+        => exception is HttpRequestException or HttpIOException
+           || exception is IOException { InnerException: System.Net.Sockets.SocketException }
+           || (exception is TaskCanceledException && !cancellationToken.IsCancellationRequested);
 }

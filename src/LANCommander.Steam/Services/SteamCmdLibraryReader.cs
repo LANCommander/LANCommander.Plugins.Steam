@@ -146,42 +146,86 @@ public static partial class SteamCmdLibraryReader
 
         var read = 0;
 
-        // App info is public, so this signs in anonymously and leaves the account free for
-        // downloads. One session however many apps: several side by side stall each other.
+        void OnLine(string line)
+        {
+            if (line.StartsWith("AppID :", StringComparison.Ordinal))
+                progress?.Report(++read);
+        }
+
+        // Much app info is public, so this signs in anonymously first and leaves the account free
+        // for downloads. One session however many apps: several side by side stall each other.
         var (output, _) = await RunScriptAsync(
             steamCmdPath,
             "anonymous",
             appIds.Select(id => $"app_info_print {id.ToString(CultureInfo.InvariantCulture)}"),
             logger,
-            line =>
-            {
-                if (line.StartsWith("AppID :", StringComparison.Ordinal))
-                    progress?.Report(++read);
-            },
+            OnLine,
             cancellationToken);
 
-        return ParseAppInfo(output).OrderBy(summary => summary.AppId).ToList();
+        var summaries = new Dictionary<uint, SteamAppSummary>();
+
+        foreach (var summary in ParseAppInfo(output))
+            summaries.TryAdd(summary.AppId, summary);
+
+        // Steam denies an anonymous session the info of many apps, and gives it to the account
+        // that owns them
+        var missing = appIds.Where(id => !summaries.ContainsKey(id)).Distinct().ToList();
+
+        if (missing.Count > 0 && !string.Equals(username, "anonymous", StringComparison.OrdinalIgnoreCase))
+        {
+            logger?.LogInformation(
+                "Steam gave an anonymous session the info of {Read} of {Count} apps; reading the other {Missing} as {Username}",
+                summaries.Count,
+                appIds.Count,
+                missing.Count,
+                username);
+
+            var (owned, _) = await RunScriptAsync(
+                steamCmdPath,
+                username,
+                missing.Select(id => $"app_info_print {id.ToString(CultureInfo.InvariantCulture)}"),
+                logger,
+                OnLine,
+                cancellationToken);
+
+            foreach (var summary in ParseAppInfo(owned))
+                summaries.TryAdd(summary.AppId, summary);
+        }
+
+        return summaries.Values.OrderBy(summary => summary.AppId).ToList();
     }
 
     /// <summary>
-    /// The branches and Windows depots of an app, from its app info, read anonymously. Null when
-    /// Steam has no info for it.
+    /// The branches and Windows depots of an app, from its app info: read anonymously, then as the
+    /// account that owns the app when Steam denies an anonymous session. Null when Steam has no info
+    /// for it.
     /// </summary>
     public static async Task<SteamAppBuilds?> GetBuildsAsync(
         string steamCmdPath,
         uint appId,
+        string? username = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
-        var (output, _) = await RunAsync(
-            steamCmdPath,
-            "anonymous",
-            ["+app_info_print", appId.ToString(CultureInfo.InvariantCulture)],
-            logger,
-            null,
-            cancellationToken);
+        var builds = await ReadBuildsAsync("anonymous");
 
-        return ParseBuilds(output).FirstOrDefault(builds => builds.AppId == appId);
+        if (builds is null && !string.IsNullOrWhiteSpace(username) && !string.Equals(username, "anonymous", StringComparison.OrdinalIgnoreCase))
+            builds = await ReadBuildsAsync(username);
+
+        return builds;
+
+        async Task<SteamAppBuilds?> ReadBuildsAsync(string account)
+        {
+            var (output, _) = await RunAsync(
+                steamCmdPath,
+                account,
+                ["+app_info_print", appId.ToString(CultureInfo.InvariantCulture)],
+                logger,
+                null,
+                cancellationToken);
+
+            return ParseBuilds(output).FirstOrDefault(read => read.AppId == appId);
+        }
     }
 
     /// <summary>
@@ -201,7 +245,7 @@ public static partial class SteamCmdLibraryReader
 
         start.ArgumentList.Add("+quit");
 
-        SteamCmdEnvironment.Apply(start);
+        SteamCmdEnvironment.Apply(start, null);
 
         using var process = new Process { StartInfo = start };
 
@@ -237,12 +281,11 @@ public static partial class SteamCmdLibraryReader
     {
         try
         {
-            var config = SteamCmdEnvironment.ConfigFiles(steamCmdPath).FirstOrDefault(File.Exists);
-
-            if (config is null)
-                return [];
-
-            return ParseRememberedAccounts(File.ReadAllText(config));
+            return SteamCmdEnvironment.ConfigFiles(steamCmdPath)
+                .Where(File.Exists)
+                .SelectMany(config => ParseRememberedAccounts(File.ReadAllText(config)))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -543,7 +586,7 @@ public static partial class SteamCmdLibraryReader
         // One session signed in as an account at a time; see SteamCmdAccountLock
         using var account = await SteamCmdAccountLock.AcquireAsync(username, cancellationToken);
 
-        SteamCmdEnvironment.Apply(start);
+        SteamCmdEnvironment.Apply(start, username);
 
         using var process = new Process { StartInfo = start };
 
@@ -596,10 +639,12 @@ public static partial class SteamCmdLibraryReader
                 "SteamCMD could not sign in as {Username} with its saved sign-in (exit code {ExitCode}); HOME is {Home}\n{Output}",
                 username,
                 process.ExitCode,
-                SteamCmdEnvironment.Home ?? Environment.GetEnvironmentVariable("HOME") ?? "(not set)",
+                SteamCmdEnvironment.Describe(username),
                 SteamCmdSignIn.Tail(output.ToString()));
 
-            throw new SteamLibraryReadException($"SteamCMD could not sign in as {username}: {error}");
+            throw new SteamLibraryReadException(SteamCmdEnvironment.OwnershipProblem(steamCmdPath) is { } ownership
+                ? $"SteamCMD could not sign in as {username}: {ownership}"
+                : $"SteamCMD could not sign in as {username}: {error}");
         }
 
         return (output.ToString(), error);

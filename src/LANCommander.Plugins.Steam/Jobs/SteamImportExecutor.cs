@@ -219,7 +219,7 @@ public sealed class SteamImportExecutor(
 
             return details;
         }
-        catch (Exception exception) when (exception is HttpRequestException or System.Text.Json.JsonException)
+        catch (Exception exception) when (SteamLibraryClient.IsConnectionFailure(exception, cancellationToken) || exception is System.Text.Json.JsonException)
         {
             warn($"The Steam store could not be read ({exception.Message}), so the game was imported without its details.");
 
@@ -234,7 +234,7 @@ public sealed class SteamImportExecutor(
         {
             return await steamCmdNet.GetAppInfo(appId);
         }
-        catch (Exception exception) when (exception is HttpRequestException or System.Text.Json.JsonException or NotSupportedException)
+        catch (Exception exception) when (SteamLibraryClient.IsConnectionFailure(exception) || exception is System.Text.Json.JsonException or NotSupportedException)
         {
             logger.LogWarning(exception, "Could not read the app info of Steam app {AppId}", appId);
 
